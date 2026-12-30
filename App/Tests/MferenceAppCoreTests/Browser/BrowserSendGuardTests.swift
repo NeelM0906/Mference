@@ -176,7 +176,7 @@ import WebKit
     }
 
     @Test func anApprovedFormPassesOnceAndOnlyWithWhatWasShown() {
-        let content = BrowserFormContent(method: "POST", address: "https://www.shop.example/contact", fields: [.init(label: "Name", value: "Ada", isHidden: false)])
+        let content = BrowserFormContent(method: "POST", address: "https://www.shop.example/contact", fields: [.init(label: "Name", value: "Ada", isHidden: false, name: "name")])
         let sends = BrowserSendGuard()
         sends.beginAction()
         sends.expect(content)
@@ -193,7 +193,7 @@ import WebKit
         let sends = BrowserSendGuard()
         sends.beginAction()
         sends.expect(BrowserFormContent(method: "POST", address: "https://www.shop.example/contact",
-                                         fields: [.init(label: "Name", value: "Ada", isHidden: false)]))
+                                         fields: [.init(label: "Name", value: "Ada", isHidden: false, name: "name")]))
         let other = offered(sends, body: "name=Ada")
         #expect(other() == nil && sends.passedCount == 0)
         let cut = offered(sends, to: "https://www.shop.example/contact", body: "name=Ada", leftOut: 10)
@@ -237,7 +237,7 @@ import WebKit
     @Test func aSendThatWasCutIsNotTheOneThePersonSaw() async throws {
         let sends = BrowserSendGuard()
         sends.beginAction()
-        sends.expect(BrowserFormContent(method: "POST", address: "https://www.shop.example/contact", fields: [.init(label: "Name", value: "Ada", isHidden: false)]))
+        sends.expect(BrowserFormContent(method: "POST", address: "https://www.shop.example/contact", fields: [.init(label: "Name", value: "Ada", isHidden: false, name: "name")]))
         #expect(offered(sends, body: "name=Ada", leftOut: 5)() == nil)
         #expect(sends.waiting.first?.charactersLeftOut == 5)
 

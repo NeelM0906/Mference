@@ -100,6 +100,19 @@ import WebKit
         #expect(await card(answer, try waiting(answer)).contains("900"))
     }
 
+    @Test func theQuestionIncludesTheSubmittedNameEvenWhenThereIsALabel() async throws {
+        let (answer, errand) = try await Self.opened("""
+            <form method="post" action="/sent"><label>City <input name="home" value="Oslo"></label><button>Save</button></form>
+            """)
+        let button = try answer.number("Save")
+        let shown = await card(answer, button)
+        #expect(shown.contains("City") && shown.contains("home"))
+        try await Self.asPage(errand, "document.querySelector('input').name = 'work'")
+        let result = await submit(answer, button)
+        #expect(result.content.contains("changed after it was read"))
+        #expect(answer.site.sent.isEmpty)
+    }
+
     /// A button with a name is part of what is sent.
     @Test func aButtonThatSendsItsOwnNameAsksOnce() async throws {
         let (answer, _) = try await Self.opened("<form method='post' action='/sent'><input name='n' value='Al'><button name='commit' value='Book it now'>Reserve</button></form>")

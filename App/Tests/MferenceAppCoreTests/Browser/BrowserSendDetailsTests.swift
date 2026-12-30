@@ -60,27 +60,33 @@ import WebKit
     // MARK: A yes
 
     @Test func onlyWhatWasShownIsCovered() {
-        let form = BrowserFormContent(method: "POST", address: "https://shop.example/contact", fields: [.init(label: "City", value: "Oslo", isHidden: false)])
-        func covers(_ body: String, to address: String = "https://api.shop.example/contact") -> Bool { form.covers(.request, method: "POST", address: address, body: body) }
-        #expect(covers(#"{"city":"Oslo","tags":["Oslo"],"to":{"city":"Oslo"}}"#))
-        #expect(covers(#"{"city" : "Oslo", "note": "a \"city\": b"}"#) == false && covers(#"[{"city":"Oslo"},{"city":"Oslo"}]"#))
-        // One name twice: this side reads one of them, the server may read the other.
-        #expect(!covers(#"{"city":"Oslo","city":"order 900 kettles"}"#))
-        #expect(!covers(#"{"a":{"city":"order","city":"Oslo"}}"#) && !covers(#"{"city":"Oslo","c\u0069ty":"order"}"#))
+        let form = BrowserFormContent(method: "POST", address: "https://shop.example/contact", fields: [.init(label: "City", value: "Oslo", isHidden: false, name: "city")])
+        func covers(_ body: String, to address: String = "https://shop.example/contact") -> Bool { form.covers(.request, method: "POST", address: address, body: body) }
+        // JSON requires its own review. Keep the names in the preview and
+        // fall back to the original text if a duplicate key would be lost.
+        let json = #"{"city":"Oslo","tags":["Oslo"],"to":{"city":"Oslo"}}"#
+        #expect(!covers(json))
+        #expect(BrowserBody.fields(in: json)?.map(\.name) == ["city", "tags[0]", "to.city"])
+        #expect(BrowserBody.fields(in: #"{"city" : "Oslo", "note": "a \"city\": b"}"#)?.count == 2)
+        #expect(!covers(#"[{"city":"Oslo"},{"city":"Oslo"}]"#))
+        #expect(BrowserBody.fields(in: #"{"city":"Oslo","city":"order 900 kettles"}"#) == nil)
+        #expect(BrowserBody.fields(in: #"{"a":{"city":"order","city":"Oslo"}}"#) == nil)
+        #expect(BrowserBody.fields(in: #"{"city":"Oslo","c\u0069ty":"order"}"#) == nil)
         let part = "--X1\r\nContent-Disposition: form-data; name=\"city\"\r\n\r\nOslo\r\n--X1--"
         #expect(covers(part + "\r\n") && !covers(part + "\r\norder 900 kettles"))
         // Nothing that was shown is in it, and it goes somewhere else.
         #expect(!covers("", to: "https://shop.example/order/900/confirm") && !covers("note=", to: "https://shop.example/order/900/confirm"))
-        #expect(covers("", to: "https://shop.example/contact"))
+        #expect(!covers("", to: "https://shop.example/contact"))
     }
 
     /// Many pages count a press before they send the form. That holds nothing but a "1", and must not use up the yes.
     @Test func aCountOfThePressIsNotTheForm() {
-        let form = BrowserFormContent(method: "POST", address: "https://shop.example/contact", fields: [.init(label: "Guests", value: "1", isHidden: false), .init(label: "Name", value: "Ada Lovelace", isHidden: false)])
+        let form = BrowserFormContent(method: "POST", address: "https://shop.example/contact", fields: [.init(label: "Guests", value: "1", isHidden: false, name: "guests"), .init(label: "Name", value: "Ada Lovelace", isHidden: false, name: "name")])
         func covers(_ body: String, to address: String) -> Bool { form.covers(.request, method: "POST", address: address, body: body) }
         #expect(!covers("pressed=1", to: "https://shop.example/count"))
-        #expect(covers("name=Ada+Lovelace", to: "https://api.shop.example/book") && covers("guests=1&name=Ada+Lovelace", to: "https://api.shop.example/book"))
-        #expect(covers("guests=1", to: "https://shop.example/contact"), "its own address")
+        #expect(!covers("guests=1&name=Ada+Lovelace", to: "https://api.shop.example/book"))
+        #expect(!covers("guests=1", to: "https://shop.example/contact"))
+        #expect(covers("guests=1&name=Ada+Lovelace", to: "https://shop.example/contact"))
     }
 
     /// What nobody could read is given up quickly.

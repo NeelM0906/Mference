@@ -75,7 +75,7 @@ struct BrowserPlugin: ToolPlugin {
         case .open, .type, .select: "Goes into this page: \(content.destination). The site can use it from then on."
         default: "To: \(content.destination)"
         }
-        shown.preview = ([goesTo] + content.fields.map { "\(ToolPresentation.line($0.label, limit: 80)): \(ToolPresentation.line($0.text, limit: nil))" })
+        shown.preview = ([goesTo] + content.fields.map { "\(ToolPresentation.line($0.label, limit: nil)): \(ToolPresentation.line($0.text, limit: nil))" })
             .joined(separator: "\n")
         return shown
     }
@@ -177,7 +177,11 @@ enum BrowserCall: Sendable, Hashable {
             guard let control = page.control(number) else { return nil }
             // A box or a drawn choice sends no form. If the page then sends something, that asks by itself.
             guard control.kind.isPressed, let form = page.forms[number] else { return on("Press", name) }
-            let fields = form.fields.map { OutboundField($0.isHidden ? "\($0.label) (filled in by the page)" : $0.label, $0.value) }
+            let fields = form.fields.map { field in
+                var label = field.label
+                if let name = field.name, name != label { label = "\(label) (\(name))" }
+                return OutboundField(field.isHidden ? "\(label) (filled in by the page)" : label, field.value)
+            }
             guard let address = form.address else { return OutboundContent(destination: site, fields: fields.isEmpty ? [OutboundField("Press", name)] : fields) }
             return OutboundContent(destination: BrowserSite.allowed(by: URL(string: address)) ?? site,
                                    fields: OutboundField.request(form.method, address) + fields)

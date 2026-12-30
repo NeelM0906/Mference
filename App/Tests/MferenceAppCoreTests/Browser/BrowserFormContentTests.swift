@@ -5,20 +5,23 @@ import Testing
 /// Whether what a page sends is what the person was shown.
 @Suite struct BrowserFormContentTests {
     static let form = BrowserFormContent(method: "POST", address: "https://shop.example/contact", fields: [
-        .init(label: "Name", value: "Ada  Lovelace", isHidden: false),
-        .init(label: "Message", value: "Is it 100% steel?\nThanks & bye", isHidden: false),
-        .init(label: "token", value: "a+b=c", isHidden: true),
+        .init(label: "Name", value: "Ada  Lovelace", isHidden: false, name: "name"),
+        .init(label: "Message", value: "Is it 100% steel?\nThanks & bye", isHidden: false, name: "message"),
+        .init(label: "token", value: "a+b=c", isHidden: true, name: "token"),
     ])
+
+    private static let encoded = "name=Ada++Lovelace&message=Is+it+100%25+steel%3F%0D%0AThanks+%26+bye&token=a%2Bb%3Dc"
 
     /// Sent the way the form itself is.
     private func covers(_ body: String) -> Bool { Self.form.covers(.form, method: "POST", address: Self.form.address!, body: body) }
 
-    @Test func theFormsOwnValuesAreCoveredHoweverTheyAreWritten() {
-        #expect(covers("name=Ada++Lovelace&message=Is+it+100%25+steel%3F%0D%0AThanks+%26+bye&token=a%2Bb%3Dc"))
-        #expect(covers(#"{"contact":{"name":"Ada  Lovelace","tags":["Is it 100% steel?\nThanks & bye"]},"token":"a+b=c","note":""}"#))
+    @Test func onlyTheCompleteFormIsCovered() {
+        #expect(covers(Self.encoded))
+        #expect(!covers(#"{"contact":{"name":"Ada  Lovelace","tags":["Is it 100% steel?\nThanks & bye"]},"token":"a+b=c","note":""}"#))
         #expect(covers("--X1\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nAda  Lovelace\r\n--X1\r\n"
-            + "Content-Disposition: form-data; name=\"message\"\r\n\r\nIs it 100% steel?\r\nThanks & bye\r\n--X1--\r\n"))
-        #expect(covers(""))
+            + "Content-Disposition: form-data; name=\"message\"\r\n\r\nIs it 100% steel?\r\nThanks & bye\r\n--X1\r\n"
+            + "Content-Disposition: form-data; name=\"token\"\r\n\r\na+b=c\r\n--X1--\r\n"))
+        #expect(!covers(""))
     }
 
     @Test(arguments: ["name=Ada++Lovelace&phone=07700900123", #"{"name":"Ada  Lovelace","newsletter":true}"#, #"{"name":"Ada  Lovelace","total":24}"#,
@@ -28,18 +31,18 @@ import Testing
     /// A file's name can say something too, and no field shows it.
     @Test func aFileIsNotWhatWasShown() {
         func file(_ name: String, _ content: String) -> String { "--X1\r\nContent-Disposition: form-data; name=\"f\"; filename=\(name)\r\n\r\n\(content)\r\n--X1--\r\n" }
-        #expect(covers(file("\"\"", "")), "a field for one that was left empty")
+        #expect(!covers(file("\"\"", "")), "an unlisted field is still a change")
         #expect(!covers(file("\"order 900.txt\"", "")) && !covers(file("\"\"", "Ada  Lovelace")) && !covers(file("order", "")))
     }
 
     /// Where it goes and what it asks for are part of what the person read.
     @Test func anotherAddressOrAnotherRequestIsNotCovered() {
-        func covers(_ route: BrowserSend.Route, _ method: String, _ address: String) -> Bool { Self.form.covers(route, method: method, address: address, body: "name=Ada++Lovelace") }
+        func covers(_ route: BrowserSend.Route, _ method: String, _ address: String) -> Bool { Self.form.covers(route, method: method, address: address, body: Self.encoded) }
         #expect(covers(.form, "POST", "https://shop.example/contact#top"))
         for address in ["https://shop.example/contact?amount=900", "https://shop.example/order"] { #expect(!covers(.form, "POST", address), "\(address)") }
         #expect(!covers(.form, "GET", "https://shop.example/contact"))
-        // A script has its own address for the same thing.
-        #expect(covers(.request, "POST", "https://api.shop.example/v1/contact") && covers(.request, "PUT", "https://shop.example/contact?name=Ada%20Lovelace"))
+        // A script must use the approved address and method too.
+        #expect(!covers(.request, "POST", "https://api.shop.example/v1/contact") && !covers(.request, "PUT", "https://shop.example/contact?name=Ada%20Lovelace"))
         #expect(!covers(.request, "POST", "https://api.shop.example/v1/contact?amount=900") && !covers(.request, "DELETE", "https://shop.example/contact"))
     }
 
@@ -72,6 +75,41 @@ import Testing
         return try await BrowserFormContent.read(pressing: [control.number], in: page.webView)[control.number]
     }
 
+    @MainActor
+    @Test func approvalBindsTheNamedFieldsAndOperation() async throws {
+        let reading = try await content(pressing: "Save", on: """
+        <form method="post" action="save"><label>City <input name="home" value="Oslo"></label>
+        <label>Other city <input name="work" value="Paris"></label><button>Save</button></form>
+        """)
+        let form = try #require(reading)
+        let address = try #require(form.address)
+        let approved = "home=Oslo&work=Paris"
+        for route in [BrowserSend.Route.form, .request] {
+            #expect(form.covers(route, method: "POST", address: address, body: approved))
+            for body in ["city=Oslo&work=Paris", "home=Paris&work=Oslo", "home=Oslo", "home=Oslo&work=Paris&work=Paris",
+                         "home=Oslo&work=Paris&extra=", "home=Oslo+&work=Paris"] {
+                #expect(!form.covers(route, method: "POST", address: address, body: body), "\(body)")
+            }
+            #expect(!form.covers(route, method: "PUT", address: address, body: approved))
+            #expect(!form.covers(route, method: "POST", address: address + "/other", body: approved))
+        }
+    }
+
+    @MainActor
+    @Test func repeatedOptionsAndEmptyButtonValuesKeepTheirNames() async throws {
+        let reading = try await content(pressing: "Save", on: """
+        <form method="post" action="save"><label>Colors <select multiple name="color">
+        <option selected value="r">Red</option><option selected value="b">Blue</option></select></label>
+        <button name="save">Save</button></form>
+        """)
+        let form = try #require(reading)
+        let address = try #require(form.address)
+        #expect(form.covers(.form, method: "POST", address: address, body: "color=r&color=b&save="))
+        for changed in ["color=r&color=b", "color=b&color=r&save=", "color=Red&color=Blue&save="] {
+            #expect(!form.covers(.form, method: "POST", address: address, body: changed))
+        }
+    }
+
     /// Everything the form sends is shown, also what the page fills in out of
     /// sight and what a menu sends in place of the words it shows.
     @MainActor
@@ -86,9 +124,9 @@ import Testing
         #expect(form?.method == "POST")
         #expect(form?.address == "http://shop.example/send-now")
         #expect(form?.secret == nil)
-        #expect(form?.fields.map(\.label) == ["token", "Name", "Topic", "Topic, as sent", "Message", "News by email"])
-        #expect(form?.fields.map(\.value) == ["a+b", "Ada", "Repairs", "7", "Two\nlines", "yes"])
-        #expect(form?.fields.map(\.isHidden) == [true, false, false, true, false, false])
+        #expect(form?.fields.map(\.label) == ["token", "Name", "Topic", "Topic, as sent", "Message", "News by email", "Phone"])
+        #expect(form?.fields.map(\.value) == ["a+b", "Ada", "Repairs", "7", "Two\nlines", "yes", ""])
+        #expect(form?.fields.map(\.isHidden) == [true, false, false, true, false, false, false])
         #expect(form?.covers(.form, method: "POST", address: "http://shop.example/send-now", body: "token=a%2Bb&n=Ada&t=7&m=Two%0D%0Alines&news=yes&p=") == true)
     }
 

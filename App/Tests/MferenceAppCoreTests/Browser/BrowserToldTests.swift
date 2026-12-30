@@ -45,9 +45,12 @@ import WebKit
     @Test(arguments: ["<input id='n' value='1'><button onclick=\"SEND\">Book</button>", "<form onsubmit=\"event.preventDefault(); SEND\"><input id='n' value='1'><button>Book</button></form>"])
     func aSendByScriptIsLookedForToo(_ html: String) async throws {
         func page(_ url: String, _ body: String) -> String { html.replacing("SEND", with: "setTimeout(() => fetch(\(url), {method: 'POST', body: '\(body)'}).catch(() => {}), 900)") }
-        // What was shown leaves, and is told as done.
+        // A script with no matching form destination needs its own approval.
         let (answer, _) = try await BrowserPromiseTests.opened(page("'/sent'", "n=1"))
-        let done = try await submit(answer)
+        let held = try await submit(answer)
+        #expect(isFailed(held) && answer.site.sent.isEmpty)
+        let number = try #require(answer.agent.pages.page(of: answer.chat).held.keys.first)
+        let done = await answer.run("browser_submit", ["number": .integer(Int64(number)), "what": .string("Book")])
         #expect(!isFailed(done), "\(done.content)")
         #expect(await eventually { answer.site.sent.map(\.body) == ["n=1"] })
         // One value more waits for its own yes.

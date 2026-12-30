@@ -10,6 +10,8 @@ struct BrowserFormContent: Sendable, Hashable {
         var value: String
         /// The page fills this in itself, out of sight.
         var isHidden: Bool
+        /// The exact submitted name. A label or an unnamed control is display-only.
+        var name: String?
     }
 
     var method: String
@@ -55,28 +57,30 @@ struct BrowserFormContent: Sendable, Hashable {
         return BrowserControl.Secret(rawValue: kind)
     }
 
-    /// Whether this send is what the person has read here. A form goes to the
-    /// address it named, to the letter. A script may write to another address
-    /// of the site, but only what was shown: every value in the body and behind
-    /// the "?" is one of the form's, and it asks for nothing to be deleted.
+    /// The approval covers one exact operation. Keep repeated names in order
+    /// and distinguish missing fields from fields submitted with an empty value.
+    /// Scripts with their own destination or JSON payload get a separate review.
     func covers(_ route: BrowserSend.Route, method sentMethod: String, address sentAddress: String, body: String) -> Bool {
-        guard var sent = BrowserBody.values(in: body) else { return false }
-        let isSameAddress = address.map { $0.withoutFragment == sentAddress.withoutFragment } ?? false
-        if route == .form {
-            guard isSameAddress, sentMethod == method else { return false }
-        } else {
-            guard ["POST", "PUT", "PATCH"].contains(sentMethod) else { return false }
-            // Somewhere else, and nothing in it that is clearly this form: it may be a count of the press ("pressed=1"),
-            // which must not use up the yes, or nobody can tell what it does.
-            guard isSameAddress || isRecognized(in: sent) else { return false }
-            if !isSameAddress { sent += URLComponents(string: sentAddress)?.queryItems?.map { $0.value ?? $0.name } ?? [] }
+        guard route == .form || route == .request, !isTooLong, secret == nil,
+              let address, address.withoutFragment.utf8.elementsEqual(sentAddress.withoutFragment.utf8),
+              sentMethod == method, method == "POST" || method == "GET",
+              let sent = BrowserBody.formFields(in: body) else { return false }
+        let submitted = fields.filter { $0.name != nil }
+        guard submitted.count == sent.count else { return false }
+        return zip(submitted, sent).allSatisfy { shown, actual in
+            guard let name = shown.name else { return false }
+            return name.utf8.elementsEqual(actual.name.utf8)
+                && Self.formValue(shown.value).utf8.elementsEqual(Self.formValue(actual.value).utf8)
         }
-        let shown = Set(fields.map { Self.plain($0.value) })
-        return sent.map(Self.plain).allSatisfy { $0.isEmpty || shown.contains($0) }
     }
 
-    /// Whether these values are this form's and no accident: one of its longer
-    /// ones is among them, or everything the person sees in it.
+    /// HTML form submission converts textarea line breaks to CRLF.
+    private static func formValue(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n")
+    }
+
+    /// A hint for how long to wait, never permission to send. Look for a
+    /// longer value or all visible values in the submitted request.
     func isRecognized(in sent: [String]) -> Bool {
         let sent = Set(sent.map(Self.plain)), seen = fields.filter { !$0.isHidden }.map { Self.plain($0.value) }.filter { !$0.isEmpty }
         return seen.contains { $0.count > 3 && sent.contains($0) } || (!seen.isEmpty && seen.allSatisfy(sent.contains))
@@ -99,7 +103,15 @@ enum BrowserBody {
             guard names(writtenIn: body) == names(in: json) else { return nil }
             return leaves(of: json, name: "")
         }
+        return formFields(in: body)
+    }
+
+    /// A form can submit URL-encoded or multipart fields. Flattening a JSON
+    /// object into display strings would lose types and nesting.
+    static func formFields(in body: String) -> [(name: String, value: String)]? {
+        if body.isEmpty { return [] }
         if body.hasPrefix("--") { return multipart(body) }
+        guard body.first != "{", body.first != "[" else { return nil }
         guard body.contains("="), !body.contains(where: \.isWhitespace) else { return nil }
         return body.split(separator: "&").map { pair in
             let sides = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(decoded)

@@ -27,7 +27,7 @@ enum BrowserFormScript {
     /** More than this in all forms together is more than anyone reads, and could fill the app's memory. */
     const MOST_SHOWN = 200000;
     let shown = 0;
-    const fits = fields => (shown += fields.reduce((sum, one) => sum + one.label.length + one.value.length + 40, 0)) <= MOST_SHOWN;
+    const fits = fields => (shown += fields.reduce((sum, one) => sum + one.label.length + one.value.length + (one.name?.length ?? 0) + 40, 0)) <= MOST_SHOWN;
     /** What every button of `form` sends. Many pages send without a form: then everything filled in on the page counts. */
     const contentOfForm = (form, page) => {
       const all = form ? [...formElements(form)] : [...findInDocument(page, 'input, textarea, select')];
@@ -36,15 +36,20 @@ enum BrowserFormScript {
         const tag = localName(field), type = tag === 'input' ? inputType(field) : '';
         if (!['input', 'textarea', 'select'].includes(tag) || matches(field, ':disabled') || ['button', 'submit', 'reset', 'image', 'file'].includes(type)) continue;
         if ((type === 'checkbox' || type === 'radio') && !inputChecked(field)) continue;
-        const name = squash(attribute(field, 'name')), label = labelled(field) || squash(attribute(field, 'placeholder')) || name;
+        const name = attribute(field, 'name') || null, label = labelled(field) || squash(attribute(field, 'placeholder')) || name;
         const isHidden = type === 'hidden' || box(field).width <= 1 && !(tag === 'input' && inputLabels(field)?.length);
-        const value = tag === 'textarea' ? areaValue(field) : tag === 'select' ? [...selectOptions(field)].filter(one => one.selected).map(one => squash(one.label)).join(', ') : inputValue(field);
-        if (!squash(value) || (!form && isHidden)) continue;
-        secret ??= (['checkbox', 'radio', 'hidden'].includes(type) ? null : judge(field, label)) ?? carried(value);
-        fields.push({ label: clean(label || 'No name', 120), value: secret ? '' : String(value), isHidden });
-        // What a choice looks like and what it sends can differ: both are shown.
-        const sent = tag === 'select' ? [...selectOptions(field)].filter(one => one.selected).map(one => one.value).join(', ') : null;
-        if (!secret && sent && squash(sent) !== squash(value)) fields.push({ label: clean((label || name) + ', as sent', 120), value: sent, isHidden: true });
+        if (!form && isHidden) continue;
+        const choices = tag === 'select' ? [...selectOptions(field)].filter(one => one.selected && !matches(one, ':disabled')) : null;
+        const value = choices ? choices.map(one => squash(one.label)).join(', ') : tag === 'textarea' ? areaValue(field) : inputValue(field);
+        if (!squash(value) && !(form && name)) continue;
+        if (squash(value)) secret ??= (['checkbox', 'radio', 'hidden'].includes(type) ? null : judge(field, label)) ?? carried(value);
+        // Keep visible choice labels, but bind approval only to submitted option values.
+        const separate = choices && (choices.length !== 1 || choices[0].value !== value);
+        fields.push({ label: clean(label || 'No name', 120), value: secret ? '' : String(value), isHidden, name: separate ? null : name });
+        if (separate) for (const choice of choices) {
+          secret ??= carried(choice.value);
+          fields.push({ label: clean((label || 'Choice') + ', as sent', 120), value: secret ? '' : choice.value, isHidden: true, name });
+        }
       }
       const isTooLong = !secret && !fits(fields);
       if (secret || isTooLong) fields = [];
@@ -60,7 +65,7 @@ enum BrowserFormScript {
       let address = null;
       if (form) { try { address = new URL(on('formaction') ?? attribute(form, 'action') ?? '', page.baseURI).href; } catch { address = ''; } }
       // A button with a name is sent too.
-      const own = { method: form ? (on('formmethod') ?? formMethod(form)).toUpperCase() : 'POST', address, fields: name && value ? [{ label: clean(name, 120), value, isHidden: true }] : [] };
+      const own = { method: form ? (on('formmethod') ?? formMethod(form)).toUpperCase() : 'POST', address, fields: name ? [{ label: clean(name, 120), value, isHidden: true, name }] : [] };
       return { content: contents.get(key), own, isSubmit, form };
     };
     /** The same text only for the same send. */
