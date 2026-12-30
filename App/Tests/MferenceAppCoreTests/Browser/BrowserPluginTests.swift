@@ -248,13 +248,16 @@ import WebKit
     /// Text read on a site may go back there unasked, so whose text it is must
     /// never be guessed from the address that was asked for.
     @Test func aReadingKnowsTheSiteItWasReadOn() async throws {
-        let answer = try await Answer(["/book": "<p>Mail from Dana</p><a href='/menu'>Menu</a>", "/menu": "<p>Soup</p>"])
+        // A refused connection can clear the page on macOS 26. A blocked
+        // download leaves the original document in place on both systems.
+        let file = "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 2\r\nConnection: close\r\n\r\nPK"
+        let answer = try await Answer(["/book": "<p>Mail from Dana</p><a href='/menu'>Menu</a>", "/file": file, "/menu": "<p>Soup</p>"])
         #expect(await answer.open().readAt == "127.0.0.1")
-        // Another site is asked for, and the page that is open stays.
-        let gone = Answer.call("browser_open", ["url": .string("http://localhost:1/"), "goal": .string("x")])
+        let gone = Answer.call("browser_open", ["url": .string(answer.site.address("/file", host: "localhost")), "goal": .string("x")])
         var context = ToolRunContext(conversation: answer.chat)
         context.scope = answer.plugin.grantScope(for: gone)
         let outcome = await answer.session.run(gone, context: context)
+        #expect(answer.site.paths.contains("/file") && outcome.content.contains("never downloads"), "\(outcome.content)")
         #expect(outcome.content.contains("Mail from Dana") && outcome.steps.map(\.kind) == [.failed], "that page was not opened")
         #expect(answer.plugin.outbound(for: gone)?.destination == "localhost" && outcome.readAt == "127.0.0.1")
         let next = await answer.run("browser_open", ["url": .string(answer.site.address("/menu", host: "localhost")), "goal": .string("x")])
