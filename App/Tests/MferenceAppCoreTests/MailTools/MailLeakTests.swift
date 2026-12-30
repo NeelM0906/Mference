@@ -126,7 +126,9 @@ import Testing
     /// The one request is the same for everyone.
     @Test func sendsNothingAboutThePerson() async throws {
         let requests = Requests()
-        _ = try await check(accounts: [MailAccount(id: "A", name: "me@yahoo.com")], requests: requests, times: 3)
+        let cached = try await check(accounts: [MailAccount(id: "A", name: "me@yahoo.com")], requests: requests, times: 3)
+        #expect(cached.outcome.madeProgress == false)
+        #expect(ToolResultMark(cached) == .done)
         #expect(requests.all == [URL(string: "https://haveibeenpwned.com/api/v3/breaches")!], "once, without a word added")
         let plugin = MailToolsPlugin(source: InMemoryMailSource(), permissions: RecordingPermissionBroker(), errands: true)
         let spec = try #require(plugin.tools.first { $0.name == "check_leaks" })
@@ -168,6 +170,7 @@ import Testing
         let result = await pipeline.run(toolCall("check_leaks"), in: answer)
         #expect(await mail.calls.contains(changedDuring))
         #expect(requests.all == before)
+        #expect(ToolResultMark(result) == .notRun)
         #expect(result.outcome.madeProgress == false)
         #expect(result.outcome.content.hasPrefix("Stopped before the list was loaded, so nothing was compared."))
         #expect(!result.outcome.steps.contains { $0.kind == .failed })
@@ -242,6 +245,7 @@ import Testing
             })
             #expect(result.outcome.content.hasPrefix("The list of breaches could not be loaded, so nothing was compared."))
             #expect(result.outcome.steps.first?.kind == .failed)
+            #expect(ToolResultMark(result) == .failed)
         }
     }
 

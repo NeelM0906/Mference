@@ -575,7 +575,9 @@ final class MailToolsSession: ToolSession {
             list = try await breaches.breaches(now: now(), mayStillStart: context.mayStillStart)
         } catch {
             if Task.isCancelled || error is CancellationError {
-                return ToolOutcome(content: "Stopped before the list was loaded, so nothing was compared.", madeProgress: false)
+                var outcome = ToolOutcome(content: "Stopped before the list was loaded, so nothing was compared.", madeProgress: false)
+                outcome.stoppedBeforeCompletion = true
+                return outcome
             }
             var outcome = AppleChangeTools.failure("The list of breaches could not be loaded, so nothing was compared. "
                 + "Say so; it does not mean that nothing was found.")
