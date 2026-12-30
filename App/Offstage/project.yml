@@ -16,6 +16,9 @@ targets:
     postBuildScripts:
       - name: Build the Mac UI harness
         basedOnDependencyAnalysis: false
+        outputFiles:
+          - "$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)"
+          - "$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)"
         script: |
           set -eu
           cd "$SRCROOT/.."
