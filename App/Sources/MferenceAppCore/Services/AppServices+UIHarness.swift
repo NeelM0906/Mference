@@ -380,7 +380,7 @@ enum UIHarnessSamples {
 
             Thanks,
             Priya
-            """),
+            """, headers: ["message-id": "harness-1@example"]),
         "harness-2@example": MailBody(text: """
             Hello,
 
@@ -389,7 +389,7 @@ enum UIHarnessSamples {
 
             Leo Marsh
             Fabrikam Property
-            """),
+            """, headers: ["message-id": "harness-2@example"]),
     ]
 
     static func events(around now: Date) -> [CalendarEvent] {

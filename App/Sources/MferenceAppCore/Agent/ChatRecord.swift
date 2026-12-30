@@ -19,6 +19,7 @@ public enum ToolResultMark: String, Sendable, Hashable, Codable {
 
     public init(_ result: ToolCallResult) {
         switch result.status {
+        case .ran where result.outcome.stoppedBeforeCompletion: self = .notRun
         case .ran:
             let missing = result.requiredLocalCommit.map { result.outcome.localCommit != $0 } ?? false
             self = missing || result.outcome.steps.contains { $0.kind == .failed } ? .failed : .done

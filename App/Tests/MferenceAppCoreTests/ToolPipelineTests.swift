@@ -577,6 +577,46 @@ final class EventLog: Sendable {
         #expect(await ToolPipeline(approvals: approver).run(toolCall("send"), in: local).status == .refused)
     }
 
+    enum Meanwhile: CaseIterable, Sendable { case nothing, stop, webOff, offline, permission }
+
+    /// A send that looks something up first asks, right before it acts,
+    /// whether it still may. Stop does not cancel a send, so its own task
+    /// would not tell.
+    @Test(arguments: Meanwhile.allCases)
+    func aSendThatWaitedAsksWhetherItMayStillStart(meanwhile: Meanwhile) async throws {
+        let online = Mutex(true), mayStart = Mutex<(@Sendable () async -> Bool)?>(nil)
+        let isWaiting = Mutex(false), goesOn = Mutex(false), said = Mutex<Bool?>(nil)
+        var plugin = Self.sending {}
+        plugin.onRun = { context in mayStart.withLock { $0 = context.mayStillStart } }
+        plugin.handler = { _ in
+            isWaiting.withLock { $0 = true }
+            while !goesOn.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(5)) }
+            let ask = mayStart.withLock { $0 }
+            let may = await ask?()
+            said.withLock { $0 = may }
+            return ToolOutcome(content: "sent")
+        }
+        let answer = try answer([plugin], chips: [.web], mayLeaveMac: { online.withLock { $0 } ? .open : .offline })
+        let task = Task {
+            await ToolPipeline(approvals: ScriptedApprover([.approveOnce])).run(toolCall("send"), in: answer)
+        }
+        await waitUntil("the send waits") { isWaiting.withLock { $0 } }
+        switch meanwhile {
+        case .nothing: break
+        case .stop:
+            // The answer ends at once; the send goes on by itself.
+            task.cancel()
+            _ = await task.value
+        case .webOff: answer.updateWeb(enabled: false)
+        case .offline: online.withLock { $0 = false }
+        case .permission: answer.updatePermissions(mode: .readOnly, settings: [:])
+        }
+        goesOn.withLock { $0 = true }
+        await waitUntil("the send asked") { said.withLock { $0 } != nil }
+        #expect(said.withLock { $0 } == (meanwhile == .nothing))
+        _ = await task.value
+    }
+
     /// Web off stops what leaves the Mac, not an approved change that stays.
     @Test(arguments: [false, true])
     func turningWebOffWhileACardWaitsStopsOnlyWhatLeaves(leavesMac: Bool) async throws {

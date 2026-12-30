@@ -13,6 +13,10 @@ final class EvalWorld {
     let chat: ChatViewModel
     let calendar: InMemoryCalendarService
     let engine: RecordingEngine
+    private(set) var skills: SkillLibrary?
+    private let contacts = Contacts()
+    /// Every address an unsubscribe request would have gone to.
+    var contacted: [String] { contacts.all }
     private let folder: URL
     private let defaultsSuite: String
 
@@ -39,19 +43,35 @@ final class EvalWorld {
             findSettings.enabled = true
         }
         let container = try AppModelContainer.inMemory()
+        let mail = Self.mailbox(evalCase.mail)
         services = AppServices(
             engine: self.engine, settings: settings, permissions: FakePermissionBroker(), modelContainer: container,
             apple: AppleServices.preview(engine: self.engine, container: container, calendar: calendar,
-                                         mail: Self.mailbox(evalCase.mail),
+                                         mail: mail,
                                          defaults: UserDefaults(suiteName: defaultsSuite) ?? UserDefaults()),
             noteAttachments: .temporary(), find: FindService.preview(settings: findSettings))
-        // As `AppRuntime` builds the app's chat, with what the app does not
-        // offer yet: mail tools, and the check they need.
+        // Skill scenarios replace the preview mail tools with a fixed day,
+        // a fixture list of breaches and a record of simulated requests.
+        var plugins = services.changeTools(mailTools: scenario.skill == nil)
+        if scenario.skill != nil {
+            let own = URL(filePath: #filePath).deletingLastPathComponent()
+                .appending(path: "../../Resources/Skills", directoryHint: .isDirectory).standardizedFileURL
+            let library = SkillLibrary(store: InMemorySettingsStore(), personalFolder: folder.appending(path: "skills"),
+                                       builtInFolder: own)
+            plugins.append(MailToolsPlugin.eval(source: mail, permissions: PreviewPermissionBroker(), now: now,
+                                                breaches: evalCase.breaches,
+                                                contacted: { [contacts] in contacts.add($0) }))
+            library.knownTools = { [plugins] in plugins.flatMap(\.tools) }
+            await library.reload()
+            skills = library
+        }
         chat = ChatViewModel(service: services.chatEngine, store: ConversationStore(container: container),
                              tools: try EvalWeb(pages: evalCase.pages, now: now), files: services.find,
                              defaultModel: { model }, newChatDefaults: settings,
                              toolApprovals: services.toolApprovals, toolSettings: services.toolSettings,
-                             plugins: services.changeTools(mailTools: true), asksBeforePrivateTextLeaves: true)
+                             plugins: plugins,
+                             livePlugins: { [skills] in [skills?.plugin].compactMap { $0 } }, limits: skills,
+                             asksBeforePrivateTextLeaves: true)
         chat.now = { now }
         if scenario.files { try await indexFiles() }
         chat.start()
@@ -60,6 +80,9 @@ final class EvalWorld {
         while chat.isReadingFirstModelList, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         chat.selectModel(model)
         guard chat.model == model, chat.canRequestReply else { throw EvalError.modelUnavailable(model.name) }
+        if let skill = scenario.skill, !skill.isEmpty, skills?.use(skill, in: nil) != true {
+            throw EvalError.badScenario("there is no skill \(skill)")
+        }
         chat.setFilesEnabled(scenario.files)
         chat.setWebEnabled(scenario.web)
         guard chat.filesEnabled == scenario.files, chat.webEnabled == scenario.web else {
@@ -68,14 +91,15 @@ final class EvalWorld {
     }
 
     private static func mailbox(_ mail: [EvalMail]) -> InMemoryMailSource {
-        let inbox = MailboxRef(url: "imap://00000000-0000-0000-0000-000000000005/INBOX")
+        let account = "imap://00000000-0000-0000-0000-000000000005/"
         var bodies: [String: MailBody] = [:]
         let messages = mail.enumerated().map { index, message in
             let id = "<\(index + 1)@mail.example>"
-            bodies[id] = MailBody(text: message.text, headers: ["message-id": id])
+            bodies[id] = MailBody(text: message.text, headers: (message.headers ?? [:]).merging(["message-id": id]) { $1 })
             return MailMessageSummary(rowID: Int64(index + 1), messageID: id, senderName: message.from,
                                       senderAddress: message.address, subject: message.subject, snippet: message.begins,
-                                      date: EvalTime.date(message.date) ?? .distantPast, isRead: true, mailbox: inbox)
+                                      date: EvalTime.date(message.date) ?? .distantPast, isRead: message.unread != true,
+                                      mailbox: MailboxRef(url: account + (message.folder ?? "INBOX")))
         }
         return InMemoryMailSource(messages: messages, bodies: bodies)
     }
@@ -102,6 +126,13 @@ final class EvalWorld {
         UserDefaults.standard.removePersistentDomain(forName: defaultsSuite)
         try? FileManager.default.removeItem(at: folder)
     }
+}
+
+/// Who would have been asked to stop. Nothing is sent.
+private final class Contacts: Sendable {
+    private let urls = Mutex<[String]>([])
+    var all: [String] { urls.withLock { $0 } }
+    func add(_ url: URL) { urls.withLock { $0.append(url.absoluteString) } }
 }
 
 /// The app's own `WebToolbox` over a transport that answers from the

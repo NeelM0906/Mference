@@ -862,7 +862,9 @@ final class ScriptedOutbound: OutboundChecking {
         #expect(web.outbound(for: toolCall("web_search", both))
                 == OutboundContent(destination: "Web search", fields: [OutboundField("Search", "x")]))
         let plugins: [any ToolPlugin] = [web, ToolboxPlugin.files { _ in nil }] + AppServices.preview().changeTools
-        #expect(Set(plugins.flatMap(\.tools).filter(\.leavesMac).map(\.name)) == ["web_search", "open_page"],
-                "a new tool that leaves the Mac needs its own case above")
+        // MailLeakTests and MailUnsubscribeTests check the exact request and selected senders.
+        #expect(Set(plugins.flatMap(\.tools).filter(\.leavesMac).map(\.name))
+                == ["web_search", "open_page", "check_leaks", "unsubscribe"],
+                "a new tool that leaves the Mac needs its own outbound content test")
     }
 }

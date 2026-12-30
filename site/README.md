@@ -45,9 +45,7 @@ A direct link like `#features/notes` opens the corresponding feature.
 
 The 2688 × 1712 captures use isolated debug builds of the Mac app.
 The tour and guides show the 0.5.0 release (`bf7df164`) except for
-the Alto example, which shows main (`3a6194f8`). Skills, Mail in chat,
-Browser, MCP connections and outgoing privacy checks shipped on the
-release branch ahead of main.
+the Alto example, which shows main (`3a6194f8`).
 
 The [UI harness](../App/Scripts/ui-harness.sh) used in-memory stores,
 sample documents and scripted replies. The examples use the bundled

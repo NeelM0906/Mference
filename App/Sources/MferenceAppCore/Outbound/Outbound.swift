@@ -1,20 +1,19 @@
 import Foundation
 
-/// Parts of the open agent program that are built but not offered yet. Each
-/// turns on for everyone once its wave has passed its errands.
+/// Product features. Mail and browser tools require the outgoing privacy check.
 public enum OpenAgentFeatures {
     /// Asks before private text from the chat leaves in a web search or page
     /// address (App/CONTRACTS.md, "What leaves the Mac").
-    public static let asksBeforePrivateTextLeaves = false
+    public static let asksBeforePrivateTextLeaves = true
 
     /// Chats find and read Apple Mail (`MailToolsPlugin`): `find_mail` and
     /// `read_mail`, nothing else. Goes on together with the check above, and
     /// does nothing without it (`ToolPlugin.needsPrivateTextCheck`).
-    public static let mailTools = false
+    public static let mailTools = true
 
     /// The other tools of `MailToolsPlugin`: newsletters, unsubscribe,
     /// charges, leaks. Merging one never puts it into the app by itself.
-    public static let mailErrands = false
+    public static let mailErrands = true
 }
 
 /// One labelled piece of what a call sends out.
@@ -130,13 +129,6 @@ public protocol OutboundChecking: Sendable {
     func check(_ request: OutboundRequest, personWrote: [String]) async -> OutboundVerdict
     /// Called right before the call runs.
     func record(_ row: OutboundRow) async
-}
-
-/// Until the privacy layer is offered: nothing is marked, nothing is kept.
-public struct UncheckedOutbound: OutboundChecking {
-    public init() {}
-    public func check(_ request: OutboundRequest, personWrote: [String]) async -> OutboundVerdict { .clear }
-    public func record(_ row: OutboundRow) async {}
 }
 
 /// The chat's own text, read when an answer starts: what the person typed,

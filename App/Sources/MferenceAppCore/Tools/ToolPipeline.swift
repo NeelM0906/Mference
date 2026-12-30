@@ -142,7 +142,7 @@ public struct ToolPipeline: Sendable {
     public var record: @Sendable (ToolPipelineEvent) -> Void
 
     public init(limits: ToolPipelineLimits = .standard, approvals: (any ToolApprovalAsking)? = nil,
-                hooks: [any ToolCallHook] = [], outbound: any OutboundChecking = UncheckedOutbound(),
+                hooks: [any ToolCallHook] = [], outbound: any OutboundChecking = PrivacyCheck(),
                 asksBeforePrivateTextLeaves: Bool = OpenAgentFeatures.asksBeforePrivateTextLeaves,
                 record: @escaping @Sendable (ToolPipelineEvent) -> Void = { _ in }) {
         self.limits = limits
@@ -302,7 +302,8 @@ public struct ToolPipeline: Sendable {
                 } else {
                     // Boxes show each receiver, in the plugin's own words, but
                     // not the whole text: name every private part.
-                    preview.summary = [preview.summary, "This includes " + parts.joined(separator: "; ") + "."]
+                    let own = preview.summary
+                    preview.summary = [own.isEmpty || ".?!".contains(own.last!) ? own : own + ".", "This includes " + parts.joined(separator: "; ") + "."]
                         .filter { !$0.isEmpty }.joined(separator: " ")
                 }
             }
@@ -447,6 +448,11 @@ public struct ToolPipeline: Sendable {
             open.withLock { isOpen in if isOpen { progress(event) } }
         }
         running.scope = scope
+        running.mayStillStart = {
+            guard await answer.hasPlugin(for: known), await answer.webRefusal(for: spec) == nil,
+                  answer.limitRefusal(of: spec.name) == nil else { return false }
+            return open.withLock { $0 } && !answer.toolsClosed && revision == answer.permissionRevision(for: spec)
+        }
         running.chosen = chosen
         running.opened = { url in pages.withLock { $0.append(url) } }
         /// The pages since the last look.

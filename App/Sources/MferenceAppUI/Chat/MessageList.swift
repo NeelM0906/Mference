@@ -210,8 +210,8 @@ struct EmptyChat: View {
 
     static func subtitle(_ model: ChatViewModel) -> String {
         model.webEnabled
-            ? "\(model.model.shortName) answers on this Mac. Web search is on for this chat."
-            : "\(model.model.shortName) answers on this Mac. Web search is off."
+            ? "\(model.model.shortName) answers on this Mac. Web is on for this chat."
+            : "\(model.model.shortName) answers on this Mac. Web is off."
     }
 
     var body: some View {

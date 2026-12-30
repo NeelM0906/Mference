@@ -70,8 +70,8 @@
 
 With Web on, searches can send text from your chat to search engines.
 Websites can receive page requests and form entries. Connected services
-receive tool inputs. The 0.5.0 download checks outgoing requests for sensitive
-details but can miss them. Builds from main don’t run these checks.
+receive tool inputs. Mference checks outgoing requests for sensitive details
+but can miss them.
 [Offline mode](https://mference.app/#privacy/offline) disables these features
 and model downloads.
 
@@ -106,8 +106,6 @@ local services also need storage and memory.
 
 The 0.5.0 download supports Gemma, MiniCPM5 and Swift-Qwen4.
 [Building from main](https://mference.app/#developers/build) adds Pico and Alto.
-For Skills, Mail in chat, Browser, MCP connections and outgoing privacy checks,
-use the 0.5.0 download.
 Look for **Muse** in the app to select Alto.
 Available memory and the size of your request also affect [what can run](docs/ENGINE.md#metal-prefill-and-memory-checks).
 Earlier chats retain their original model labels. Choosing a replacement

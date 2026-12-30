@@ -140,14 +140,17 @@ extension AppleConnections: AppleConnectionsProviding {
 public final class LiveAppSettingsModel: AppSettingsModel {
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let connections: any AppleConnectionsProviding
+    public let mcpConnections: (any ConnectionsPage)?
     @ObservationIgnored private var activation: (any NSObjectProtocol)?
     @ObservationIgnored private var resignation: (any NSObjectProtocol)?
 
     public init(settings: AppSettings, connections: any AppleConnectionsProviding,
+                mcpConnections: (any ConnectionsPage)? = nil,
                 refreshOn activationNotification: Notification.Name? = NSApplication.didBecomeActiveNotification,
                 leaveOn resignNotification: Notification.Name? = NSApplication.didResignActiveNotification) {
         self.settings = settings
         self.connections = connections
+        self.mcpConnections = mcpConnections
         Task { await connections.refresh() }
         if let activationNotification {
             // Runs on the posting thread and hops to the main actor itself,
@@ -226,7 +229,8 @@ extension ScreenModels {
             library: LiveModelLibraryModel(library: library, settings: services.settings,
                                            downloads: services.downloads),
             memory: LiveMemoryListModel(store: MemoryStore(context: services.modelContainer.mainContext)),
-            settings: LiveAppSettingsModel(settings: services.settings, connections: connections),
+            settings: LiveAppSettingsModel(settings: services.settings, connections: connections,
+                                           mcpConnections: services.connections.map { LiveConnectionsPage(library: $0) }),
             notes: NotesModel(services: services),
             updates: services.updates,
             skills: services.skills.map { LiveSkillsPage(library: $0) },

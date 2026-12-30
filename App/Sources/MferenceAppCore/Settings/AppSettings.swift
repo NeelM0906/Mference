@@ -89,9 +89,14 @@ public final class AppSettings {
         }
     }
 
-    /// Web search through the bundled SearXNG (L7: off until turned on).
+    /// Invalidate open pages and refresh tools synchronously on access changes.
+    @ObservationIgnored var onWebAccessChange: (() -> Void)?
+    /// Master switch for chats. The Web chip must also be on in each chat.
     public var webSearchEnabled: Bool {
-        didSet { store.set(webSearchEnabled, forKey: Key.webSearchEnabled) }
+        didSet {
+            store.set(webSearchEnabled, forKey: Key.webSearchEnabled)
+            if webSearchEnabled != oldValue { onWebAccessChange?() }
+        }
     }
 
     /// Turns off web search, update checks and every model download (chat, image
@@ -100,7 +105,10 @@ public final class AppSettings {
     public var offlineMode: Bool {
         didSet {
             store.set(offlineMode, forKey: Key.offlineMode)
-            if offlineMode != oldValue { onOfflineModeChange?(offlineMode) }
+            if offlineMode != oldValue {
+                onWebAccessChange?()
+                onOfflineModeChange?(offlineMode)
+            }
         }
     }
 

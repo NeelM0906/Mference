@@ -977,6 +977,8 @@ public struct ToolStepRow: Sendable, Hashable, Identifiable {
     /// Where the change it made can be opened; nil for reads and for a
     /// change that did not happen.
     public var open: ToolOpenTarget?
+    /// Older chats have no mark. The row's wording alone can hide a failed or unfinished call.
+    var resultMark: ToolResultMark?
 
     public init(id: UUID = UUID(), kind: ToolStepKind, subject: String, outcome: ToolStepOutcome, output: String? = nil,
                 open: ToolOpenTarget? = nil) {
@@ -1049,7 +1051,17 @@ public struct ToolStepGroup: Sendable, Hashable, Identifiable {
         return current
     }
 
-    public var title: String { ToolStepGroup.title(for: rows.map(\.kind)) }
+    public var title: String {
+        let completed = rows.compactMap { row -> ToolStepKind? in
+            if let mark = row.resultMark, mark != .done { return nil }
+            return switch row.outcome {
+            case .running, .waitingForYou, .failed, .declined: nil
+            case .done, .shortened, .reminded: row.kind
+            }
+        }
+        if completed.isEmpty, !rows.isEmpty { return "Tool activity" }
+        return Self.title(for: completed)
+    }
 
     /// Something may have been sent: the group shows even when the answer was
     /// stopped before it wrote anything.
@@ -1134,7 +1146,7 @@ public struct ToolStepGroup: Sendable, Hashable, Identifiable {
             case .drafts: "wrote " + (count == 1 ? "a draft" : "\(count) drafts")
             case .emails: "read " + MetricsFormat.plural(count, "email")
             case .newsletters: "listed your newsletters"
-            // Also when the person said no, or nobody confirmed.
+            // A request can succeed without confirming every sender.
             case .unsubscribing: "tried to unsubscribe"
             case .charges: "looked for charges"
             case .leaks: "looked for leaks"

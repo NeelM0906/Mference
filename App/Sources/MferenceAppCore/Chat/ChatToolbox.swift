@@ -25,6 +25,8 @@ public struct ToolOutcome: Sendable, Hashable {
     var webReads: [ReadablePage] = []
     /// Only a successful, unfiltered Calendar window read sets this. Never persisted.
     var calendarBlockingCount: Int?
+    /// The tool returned a stop message before completing the requested operation.
+    var stoppedBeforeCompletion = false
 
     // Set by the built-in service only after the local operation succeeds.
     // This says nothing about delivery or external synchronization.

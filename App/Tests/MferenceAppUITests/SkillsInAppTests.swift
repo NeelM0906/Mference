@@ -59,19 +59,19 @@ import Testing
         await chat.waitUntilIdle()
     }
 
-    // MARK: Off
+    // MARK: Availability
 
-    /// The sidebar, the Go menu, the section pills, Settings › Shortcuts and
-    /// Command-K read these lists, and each is what it was before skills.
-    @Test func whileOffEveryListAndShortcutIsWhatItWas() {
+    /// Keep the shipping defaults independent of the explicit opt-out tests below.
+    @Test func skillsAreAvailableByDefaultWithoutMovingExistingShortcuts() {
+        #expect(SkillLibrary.offered(store: store, folder: root) != nil)
         let sections: [AppSection] = [.chat, .find, .mail, .calendar, .notes, .scan, .meetings, .errands]
         let sidebar: [AppSection] = [.mail, .meetings, .calendar, .notes, .errands, .find, .scan]
-        let more: [AppSection] = OpenAgentFeatures.skills ? [.skills] : []
-        #expect(ShellModel.sections == sections + more)
-        #expect(ChatSidebar.sections == sidebar + more)
-        #expect(AppSection.pills == [.chat, .find, .mail, .calendar, .notes, .errands, .scan, .meetings] + more)
-        #expect(ShellSearchPanel.matches("") == sections + more + [.settings])
-        #expect(ShellSearchPanel.matches("skill") == more)
+        #expect(ShellModel.sections == sections + [.skills])
+        #expect(ChatSidebar.sections == sidebar + [.skills])
+        #expect(AppSection.pills == [.chat, .find, .mail, .calendar, .notes, .errands, .scan, .meetings, .skills])
+        #expect(ShellSearchPanel.matches("") == sections + [.skills, .settings])
+        #expect(ShellSearchPanel.matches("skill") == [.skills])
+        #expect(ShellModel.shortcut(for: .skills).character == "9")
         #expect(sections.map { ShellModel.shortcut(for: $0).character } == Array("12345678"))
         // The rule itself, for both values.
         #expect(AppSection.offered(sections + [.skills], skills: false) == sections)
@@ -83,7 +83,7 @@ import Testing
         #expect(ShellModel.shown(.skills, skills: true) == .skills)
         #expect(ShellModel.shown(.mail, skills: false) == .mail)
         let model = ShellModel(selection: .skills, defaults: nil)
-        #expect(model.selection == (OpenAgentFeatures.skills ? .skills : .chat))
+        #expect(model.selection == .skills)
     }
 
     @Test func whileOffNothingOfThemExists() async throws {
