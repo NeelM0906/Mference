@@ -12,6 +12,7 @@ reviews:
 flows:
   - name: Send a chat message and start a fresh conversation
     paths:
+      - App/Fixtures/UIHarness/default/harness.json
       - App/Offstage/
       - App/Scripts/ui-harness.sh
       - App/Fixtures/UIHarness/default/chat.json
@@ -26,6 +27,7 @@ flows:
     expect: 'The reply begins with "Hello!" and mentions chat.json. In the new chat the previous answer is gone and the message field is empty.'
   - name: Preview the matching lease clause
     paths:
+      - App/Fixtures/UIHarness/default/harness.json
       - App/Sources/MferenceAppCore/Find/
       - App/Sources/MferenceAppUI/Find/
       - App/Fixtures/UIHarness/default/Documents/
@@ -33,6 +35,7 @@ flows:
     expect: 'The lease appears in the results and its preview shows the monthly rent of 1,450.'
   - name: Find a note by its contents
     paths:
+      - App/Fixtures/UIHarness/default/harness.json
       - App/Sources/MferenceAppCore/Notes/
       - App/Sources/MferenceAppUI/Notes/
       - App/Fixtures/UIHarness/default/recordings.json
@@ -40,6 +43,7 @@ flows:
     expect: 'Weekly groceries appears in the filtered list, Gift ideas is absent from that list, and the opened note contains "Oat milk, eggs, basil, lemons, rice".'
   - name: Keep the idle timeout when switching settings panes
     paths:
+      - App/Fixtures/UIHarness/default/harness.json
       - App/Sources/MferenceAppUI/Settings/
       - App/Sources/MferenceAppUI/ModelLibrary/
       - App/Sources/MferenceAppCore/Settings/

@@ -13,7 +13,11 @@ ruby -ryaml -e '
   app = config.fetch("app")
   abort "Expected a Mac review" unless app.fetch("platform") == "macos"
   config.fetch("flows").each do |flow|
-    flow.fetch("paths").each do |path|
+    paths = flow.fetch("paths")
+    unless paths.include?("App/Fixtures/UIHarness/default/harness.json")
+      abort "Shared fixture does not select #{flow.fetch("name")}"
+    end
+    paths.each do |path|
       abort "Missing Offstage path: #{path}" unless File.exist?(path)
     end
   end
