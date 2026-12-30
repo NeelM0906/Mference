@@ -64,7 +64,7 @@
   In 0.5.0, you can also search Apple Mail in chat with your permission.
 - **Skills** help you find recurring charges with Unpay, leave newsletters
   with Unsubscribe or check services against a public breach list with Leak
-  Check. Unsubscribe contacts only the senders you select and approve.
+  check. Unsubscribe contacts only the senders you select and approve.
 - **Browser and Connections.** Review a form before submitting it or take
   over the page. Enable individual MCP tools in Settings → Connections.
 

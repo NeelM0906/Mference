@@ -73,8 +73,10 @@ scene stays put until the visitor navigates away or chooses Replay.
 
 Use `#privacy` and `#developers` to open the guides, or link to a section such
 as `#privacy/offline` or `#developers/build`. Opening a guide pauses the tour
-while the lake animation continues. Verify Back, Forward and the close
-button from both the opening and closing scenes.
+while the lake animation continues. Scroll down, use browser Back and then
+Forward, and check that the guide returns to the same paragraph. Repeat with
+two visits to the same guide at different positions. Check the close button
+from both the opening and closing scenes.
 
 Run `python3 -B Scripts/tests/test_site.py` from the repository root.
 Before publishing, check the tour and film on desktop and mobile. Try the

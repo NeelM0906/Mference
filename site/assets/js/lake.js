@@ -602,8 +602,8 @@
   }
   function go(target) {
     stopTour(6500);
-    // A shortcut to Models or back from the footer should skip intermediate screenshots.
-    if (reduce || point >= 9.98 || target > keys.at(-1)) {
+    // Shortcuts to or from Models should skip intermediate screenshots.
+    if (reduce || Math.max(point, target) > keys.at(-1)) {
       jump(target);
       if (!reduce)
         $("#screen").animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 420, easing: "ease-out" });
@@ -877,7 +877,9 @@
   // reader's position in the product tour are independent.
   const guides = $("#guides");
   const originalTitle = document.title;
+  const guidePositions = window.navigation?.currentEntry ? new WeakMap() : new Map();
   let reading = "",
+    readingEntry,
     originControl;
   const featurePositions = new Map(shots.map((img, i) => [img.dataset.feature.toLowerCase(), keys[i]]));
   featurePositions.set("files", featurePositions.get("find"));
@@ -941,15 +943,26 @@
     guides.scrollTo({ top, behavior: instant || reduce ? "instant" : "smooth" });
   }
 
-  function route(initial = false, savedTop) {
+  function route({ initial = false, restore = false } = {}) {
     const [name, section] = location.hash.slice(1).split("/");
     const guide = name === "privacy" || name === "developers" ? name : "";
+    // Back and Forward have already changed history.state. Save the panel's
+    // position against the entry still on screen before switching articles.
+    if (readingEntry) guidePositions.set(readingEntry, guides.scrollTop);
+    let entry = guide && (window.navigation?.currentEntry ?? history.state?.guideEntry);
+    if (guide && !entry) {
+      // Older browsers don't expose a NavigationHistoryEntry for each visit.
+      entry = crypto.randomUUID?.() ?? Math.random();
+      history.replaceState({ ...history.state, guideEntry: entry }, "");
+    }
+    const savedTop = restore ? guidePositions.get(entry) ?? history.state?.guideTop : undefined;
     const interior = name === "features" || name === "models" || (!reading && point > 1 && point < 9.98);
     if (reduce || interior || (guide && reading === guide)) {
       for (const fade of fades) fade.cancel();
       fades = [];
     }
     if (guide && reading === guide) {
+      readingEntry = entry;
       scrollGuide(section, false, savedTop);
       return;
     }
@@ -957,6 +970,7 @@
     switchPage((travel = false) => {
       const previous = reading;
       reading = guide;
+      readingEntry = entry;
       if (!previous && guide) originControl = document.activeElement;
       document.documentElement.classList.toggle("reading", Boolean(guide));
       $("#screen").inert = Boolean(guide);
@@ -997,8 +1011,8 @@
 
   function navigate(hash) {
     if (location.hash !== hash) {
-      // Guides scroll inside a fixed panel, outside the browser's scroll restoration.
-      history.replaceState(reading ? { point, guideTop: guides.scrollTop } : { point }, "", location.href);
+      const state = reading ? { ...history.state, guideTop: guides.scrollTop, point } : { point };
+      history.replaceState(state, "");
       history.pushState({ point }, "", hash || location.pathname + location.search);
     }
     route();
@@ -1014,11 +1028,11 @@
     button.onclick = () => navigate(button.dataset.exit === "top" ? "#top" : "");
   }
   history.scrollRestoration = "manual";
-  addEventListener("hashchange", () => route(false, history.state?.guideTop));
+  addEventListener("hashchange", () => route({ restore: true }));
   setPaused(reduce);
   stopTour(6500);
   size();
-  if (location.hash) route(true);
+  if (location.hash) route({ initial: true });
   Promise.allSettled(skyLayers.map((layer) => layer.firstElementChild.decode())).then(() => {
     prepareSky();
     render(point, reduce ? 0 : performance.now() * 0.001);
