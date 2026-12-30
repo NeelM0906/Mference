@@ -88,7 +88,7 @@ import Testing
         #expect(closes(skills) && reads == 1)
     }
 
-    @Test func theLiveChatHasNoSkillsYet() throws {
+    @Test func liveChatWithoutALibraryOffersNoSkills() throws {
         let store = ConversationStore(container: try AppModelContainer.inMemory())
         let harness = LiveChatHarness(chat: ChatViewModel(service: ScriptedEngineService(), store: store))
         #expect(harness.skillChoices.isEmpty && harness.skillInUse == nil && !harness.useSkill("unpay"))

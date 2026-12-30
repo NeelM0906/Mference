@@ -88,8 +88,8 @@ Rules that follow from them:
   `skillChoices`, `skillInUse`, `useSkill(_:)`). "/" opens the menu only while
   it and the start of a name, or of a later word in one, are the whole message. Return, Tab, a click, or
   Space after a whole name picks, and only then is the message emptied.
-  Sending never changes the text and never turns a skill on. The live chat has
-  no skills yet, so "/" is a character there.
+  Sending never changes the text and never turns a skill on. Live chat offers
+  enabled skills. With no skills available, "/" stays plain text.
 - Rich per-feature values (citations, steps, scan fields) are Codable types
   owned by the feature and stored as `Data` in the schema's `*JSON` fields, so
   a feature can evolve them without a schema migration.
