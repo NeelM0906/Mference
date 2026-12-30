@@ -19,6 +19,9 @@
     icons = $$("#draw [data-icon]"),
     tint = $("#time"),
     back = $("#back"),
+    motionToggle = $("#motion-toggle"),
+    tourToggle = $("#tour-toggle"),
+    replay = $("#again"),
     shots = $$("#preview img");
   const data = window.MF.FAMS.slice().sort((a, b) => a.disk - b.disk);
   const fits = window.MF.fits;
@@ -476,10 +479,13 @@
     const end = reduce ? Number(p >= 8.57) : s(8.05, 8.93, p);
     const hero = p > 9 ? 0 : reduce ? 1 - q : 1 - s(0.06, 0.45, p),
       roomOn = p > 1.18 && end < 1;
+    // Keep keyboard focus on playback as each scene swaps in its own control.
+    const focused = document.activeElement;
+    const followPlayback =
+      (focused === motionToggle || focused === tourToggle || focused === replay) && focused.matches(":focus-visible");
     front.inert = hero < 0.3;
     room.inert = q < 0.93 || end > 0.1;
     range.inert = end < 0.9 || p > 9.38;
-    $("#motion-toggle").hidden = !room.inert || p >= 9.98;
     $("#scene").hidden = q === 1;
     room.hidden = !roomOn;
     range.hidden = !end || dawn > 0.68;
@@ -565,6 +571,11 @@
     }
     home.hidden = dawn < 0.51;
     home.inert = dawn < 0.85;
+    motionToggle.hidden = !room.inert || !home.inert;
+    if (followPlayback) {
+      const next = !home.inert ? replay : room.inert ? motionToggle : tourToggle;
+      if (next !== focused) next.focus({ preventScroll: true });
+    }
     if (!home.hidden) {
       const a = s(0.54, 0.98, dawn);
       fade(home, a);
@@ -608,7 +619,7 @@
     if (skip) {
       jump(target);
       render(point, reduce ? 0 : performance.now() * 0.001);
-      $("#tour-toggle").focus({ preventScroll: true });
+      tourToggle.focus({ preventScroll: true });
       return;
     }
     // Shortcuts to or from Models should skip intermediate screenshots.
@@ -663,14 +674,13 @@
     stopTour(0);
     paused = value;
     const label = paused ? "Resume tour" : "Pause tour";
-    $("#motion-toggle").textContent = label;
-    $("#tour-toggle").textContent = label;
+    motionToggle.textContent = tourToggle.textContent = label;
   }
-  $("#motion-toggle").onclick = $("#tour-toggle").onclick = () => setPaused(!paused);
-  room.addEventListener("focusin", ({ target }) => {
-    if (target.matches(".steps button:focus-visible, #preview:focus-visible")) setPaused(true);
+  motionToggle.onclick = tourToggle.onclick = () => setPaused(!paused);
+  $("#screen").addEventListener("focusin", ({ target }) => {
+    if (target.matches(":focus-visible") && target.closest("#front, #range, .steps, #preview, #back")) setPaused(true);
   });
-  $("#again").onclick = () => {
+  replay.onclick = () => {
     topOfLake();
     setPaused(false);
   };
@@ -892,13 +902,15 @@
   const positions = new Map();
   let reading = "",
     displayedEntry = entryKey(),
-    originControl;
+    guideOrigin;
   // A visit needs its own ID even when the URL repeats. The Navigation API
   // may have no current entry during a multi-step traversal in Firefox.
   function newEntry() {
     return { entry: crypto.randomUUID?.() ?? Math.random() };
   }
   function entryKey() {
+    // WebKit resets this to auto when a visitor changes the URL fragment.
+    history.scrollRestoration = "manual";
     if (!history.state?.entry) history.replaceState({ ...history.state, ...newEntry() }, "");
     return history.state.entry;
   }
@@ -920,8 +932,11 @@
     if (reduce || instant) return change();
     if (interior) {
       journey = null;
-      if (document.startViewTransition) document.startViewTransition(change);
-      else change();
+      if (!document.startViewTransition) return change();
+      // Quick Back or Forward can replace a transition before it paints.
+      document.startViewTransition(change).ready.catch((error) => {
+        if (error.name !== "AbortError") throw error;
+      });
       return;
     }
     const previous = fades;
@@ -989,8 +1004,8 @@
     switchPage((travel = false) => {
       const previous = reading;
       reading = guide;
+      if (!previous && guide) guideOrigin = { entry: displayedEntry, control: document.activeElement };
       displayedEntry = entry;
-      if (!previous && guide) originControl = document.activeElement;
       document.documentElement.classList.toggle("reading", Boolean(guide));
       $("#screen").inert = Boolean(guide);
       guides.hidden = !guide;
@@ -1024,7 +1039,7 @@
         else if (previous) jump(point);
       }
       render(point, reduce ? 0 : performance.now() * 0.001, travel);
-      if (previous && !name) originControl?.focus({ preventScroll: true });
+      if (previous && (!name || entry === guideOrigin?.entry)) guideOrigin?.control?.focus({ preventScroll: true });
       prev = -1;
     }, initial, interior);
   }
@@ -1047,7 +1062,6 @@
   for (const button of $$("[data-exit]")) {
     button.onclick = () => navigate(button.dataset.exit === "top" ? "#top" : "");
   }
-  history.scrollRestoration = "manual";
   // A history jump can land on a different visit with the same hash.
   addEventListener("popstate", () => {
     full.close();

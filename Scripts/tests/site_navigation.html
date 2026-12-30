@@ -19,6 +19,33 @@
       }
     }
     try {
+      const motion = find("#motion-toggle");
+      const tour = find("#tour-toggle");
+      const height = find("#screen").clientHeight;
+      const focused = (control) => page.document.activeElement === control;
+      motion.focus();
+      page.scrollTo(0, Number(find(".skip").dataset.step) * height);
+      await expect(() => !find("#room").inert, "Tour did not open");
+      await expect(() => focused(tour), "Entering the tour lost playback focus");
+      find("#back").click();
+      await expect(() => focused(motion), "Leaving the tour lost playback focus");
+      if (motion.textContent === "Resume tour") motion.click();
+      find("#front .pill").focus();
+      await expect(() => motion.textContent === "Resume tour", "Focusing Download did not pause the tour");
+      motion.click();
+      page.location.hash = "#models";
+      await expect(() => !find("#range").inert, "Models did not open");
+      find(".modes button").focus();
+      await expect(() => motion.textContent === "Resume tour", "Focusing the model picker did not pause the tour");
+      const sourceLink = find("#fit a");
+      sourceLink.focus();
+      sourceLink.click();
+      await expect(() => !guides.hidden, "Source build guide did not open");
+      page.history.back();
+      await expect(() => focused(sourceLink), "Back lost focus on the source build link");
+      find("#back").click();
+      await expect(() => !find("#front").inert, "Home did not open");
+
       find('#front a[href="#privacy"]').click();
       await expect(() => !guides.hidden, "Privacy did not open");
       guides.scrollTop = 900;
@@ -26,8 +53,13 @@
       await expect(() => guides.hidden, "Back did not close Privacy");
       find(".skip").click();
       await expect(() => !find("#room").inert, "Skip did not reach the tour");
+      await expect(() => focused(tour), "Skip did not focus the tour controls");
       const tabs = page.document.querySelectorAll(".steps button");
-      [...tabs].find((tab) => tab.textContent === "Skills").click();
+      const skills = [...tabs].find((tab) => tab.textContent === "Skills");
+      tour.click();
+      skills.focus();
+      await expect(() => tour.textContent === "Resume tour", "Focusing a feature did not pause the tour");
+      skills.click();
       const onSkills = () => !find("#room").inert && find("#words h2").textContent === "Skills";
       await expect(onSkills, "Skills did not open");
       page.history.forward();
