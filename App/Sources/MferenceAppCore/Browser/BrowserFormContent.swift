@@ -27,7 +27,7 @@ struct BrowserFormContent: Sendable, Hashable {
 
     private struct Answer: Decodable {
         struct Form: Decodable { var fields: [Field], secret: BrowserControl.Secret?, isTooLong: Bool }
-        struct Control: Decodable { var number: Int, form: Int, method: String, address: String?, fields: [Field], secret: BrowserControl.Secret?, isSubmit: Bool }
+        struct Control: Decodable { var number: Int, form: Int, position: Int?, method: String, address: String?, fields: [Field], secret: BrowserControl.Secret?, isSubmit: Bool }
         var forms: [Form], controls: [Control]
     }
 
@@ -42,8 +42,14 @@ struct BrowserFormContent: Sendable, Hashable {
         var contents: [Int: BrowserFormContent] = [:]
         for control in answer.controls where answer.forms.indices.contains(control.form) {
             let form = answer.forms[control.form], secret = form.secret ?? control.secret
-            contents[control.number] = BrowserFormContent(method: control.method, address: control.address, fields: secret == nil ? form.fields + control.fields : [],
-                                                          secret: secret, isTooLong: form.isTooLong, isSubmit: control.isSubmit)
+            var fields = form.fields
+            if secret == nil, !form.isTooLong, !control.fields.isEmpty {
+                guard let position = control.position, (0...fields.count).contains(position) else { continue }
+                fields.insert(contentsOf: control.fields, at: position)
+            }
+            contents[control.number] = BrowserFormContent(method: control.method, address: control.address,
+                                                          fields: secret == nil ? fields : [], secret: secret,
+                                                          isTooLong: form.isTooLong, isSubmit: control.isSubmit)
         }
         return contents
     }

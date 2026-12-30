@@ -28,12 +28,15 @@ enum BrowserFormScript {
     const MOST_SHOWN = 200000;
     let shown = 0;
     const fits = fields => (shown += fields.reduce((sum, one) => sum + one.label.length + one.value.length + (one.name?.length ?? 0) + 40, 0)) <= MOST_SHOWN;
+    // The clicked submitter contributes its own field in form order.
+    const submitPositions = new WeakMap();
     /** What every button of `form` sends. Many pages send without a form: then everything filled in on the page counts. */
     const contentOfForm = (form, page) => {
       const all = form ? [...formElements(form)] : [...findInDocument(page, 'input, textarea, select')];
       let secret = null, fields = [];
       for (const field of all) {
         const tag = localName(field), type = tag === 'input' ? inputType(field) : '';
+        if (tag === 'button' || type === 'submit') submitPositions.set(field, fields.length);
         if (!['input', 'textarea', 'select'].includes(tag) || matches(field, ':disabled') || ['button', 'submit', 'reset', 'image', 'file'].includes(type)) continue;
         if ((type === 'checkbox' || type === 'radio') && !inputChecked(field)) continue;
         const name = attribute(field, 'name') || null, label = labelled(field) || squash(attribute(field, 'placeholder')) || name;
@@ -65,7 +68,7 @@ enum BrowserFormScript {
       let address = null;
       if (form) { try { address = new URL(on('formaction') ?? attribute(form, 'action') ?? '', page.baseURI).href; } catch { address = ''; } }
       // A button with a name is sent too.
-      const own = { method: form ? (on('formmethod') ?? formMethod(form)).toUpperCase() : 'POST', address, fields: name ? [{ label: clean(name, 120), value, isHidden: true, name }] : [] };
+      const own = { method: form ? (on('formmethod') ?? formMethod(form)).toUpperCase() : 'POST', address, position: name ? submitPositions.get(element) : null, fields: name ? [{ label: clean(name, 120), value, isHidden: true, name }] : [] };
       return { content: contents.get(key), own, isSubmit, form };
     };
     /** The same text only for the same send. */

@@ -114,12 +114,16 @@ import WebKit
     }
 
     /// A button with a name is part of what is sent.
-    @Test func aButtonThatSendsItsOwnNameAsksOnce() async throws {
-        let (answer, _) = try await Self.opened("<form method='post' action='/sent'><input name='n' value='Al'><button name='commit' value='Book it now'>Reserve</button></form>")
+    @Test(arguments: [false, true])
+    func aButtonThatSendsItsOwnNameAsksOnce(buttonFirst: Bool) async throws {
+        let input = "<input name='n' value='Al'>", submitter = "<button name='commit' value='Book it now'>Reserve</button>"
+        let controls = buttonFirst ? submitter + input : input + submitter
+        let (answer, _) = try await Self.opened("<form method='post' action='/sent'>\(controls)</form>")
         let button = try answer.number("Reserve")
         #expect(await card(answer, button).contains("Book it now"))
         #expect(await submit(answer, button).steps.isEmpty)
-        #expect(await eventually { answer.site.sent.first?.body == "n=Al&commit=Book+it+now" })
+        let body = buttonFirst ? "commit=Book+it+now&n=Al" : "n=Al&commit=Book+it+now"
+        #expect(await eventually { answer.site.sent.first?.body == body })
     }
 
     // MARK: Passwords and orders
