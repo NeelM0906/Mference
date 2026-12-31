@@ -35,8 +35,8 @@ import WebKit
 
         deinit { try? FileManager.default.removeItem(at: store) }
 
-        func open(_ path: String) async throws {
-            webView.load(URLRequest(url: URL(string: site.address(path))!))
+        func open(_ path: String, host: String = "127.0.0.1") async throws {
+            webView.load(URLRequest(url: URL(string: site.address(path, host: host))!))
             #expect(await eventually { self.webView.url?.path == path && !self.webView.isLoading })
         }
 
@@ -244,12 +244,25 @@ import WebKit
 
     /// Card fields, captchas and videos stand in frames. None of them may use up a look-up of the page's own.
     @Test func aPageWithManyFramesKeepsThemAll() async throws {
+        actor Lookups {
+            var hosts: [String] = []
+            func record(_ host: String) { hosts.append(host) }
+        }
+        let lookups = Lookups()
         let frames = (0..<12).map { "<iframe src='/frame-\($0)'></iframe>" }.joined()
-        let browser = try await Browser(["/many": "<p>Many</p>" + frames, "/next": "<p>Next</p>"], rule: Self.rule { _ in try? await Task.sleep(for: .milliseconds(150)) })
-        try await browser.open("/many")
-        #expect(await eventually { browser.site.paths.filter { $0.hasPrefix("/frame-") }.count == 12 }, "\(browser.site.paths)")
-        try await browser.asPage("for (let i = 0; i < 12; i++) document.querySelectorAll('iframe')[i].src = `/again-${i}`; location.href = '/next'")
-        #expect(await eventually { browser.guardian.page?.path == "/next" })
+        let browser = try await Browser(["/many": "<p>Many</p>" + frames, "/next": "<p>Next</p>"], rule: Self.rule { await lookups.record($0) })
+        // A numeric address skips the resolver. Only the two top-level pages should need it.
+        browser.guardian.allow(URL(string: browser.other("/many"))!)
+        try await browser.open("/many", host: "localhost")
+        let expected = Set((0..<12).map { "/frame-\($0)" })
+        try #require(await eventually { expected.isSubset(of: browser.site.paths) }, "\(browser.site.paths)")
+
+        // Let WebKit start the frame requests before asking the page to leave.
+        _ = try await browser.webView.evaluateJavaScript("document.querySelectorAll('iframe').forEach((frame, i) => frame.src = `/again-${i}`)")
+        try #require(await eventually { browser.site.paths.contains { $0.hasPrefix("/again-") } }, "\(browser.site.paths)")
+        try await browser.asPage("location.href = '/next'")
+        #expect(await eventually { browser.guardian.page?.path == "/next" }, "\(browser.site.paths)")
+        #expect(await lookups.hosts == ["localhost", "localhost"])
     }
 
     /// A page that moves to one new name after another leaves the rest of the
