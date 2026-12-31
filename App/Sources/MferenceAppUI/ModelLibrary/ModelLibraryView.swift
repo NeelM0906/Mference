@@ -231,6 +231,12 @@ public struct ModelLibraryView: View {
         return AppModel.engineModels.contains(where: memory.isOffered)
     }
 
+    var statusTitle: String {
+        guard Self.canRunChat(on: library.machine) else { return "Chat needs at least 8 GB of memory" }
+        guard let loaded = catalogEntries.first(where: { $0.state == .loaded }) else { return "No model loaded" }
+        return "\(loaded.productName) is loaded"
+    }
+
     private var header: some View {
         let supported = Self.canRunChat(on: library.machine)
         return VStack(alignment: .leading, spacing: MFSpacing.l) {
@@ -253,9 +259,7 @@ public struct ModelLibraryView: View {
             HStack(spacing: MFSpacing.m) {
                 Image(systemName: supported ? "cpu" : "memorychip").font(MFFont.largeTitle).foregroundStyle(MFColor.accent)
                 VStack(alignment: .leading, spacing: MFSpacing.xs) {
-                    let loaded = catalogEntries.first { $0.state == .loaded }
-                    Text(supported ? (loaded.map { "\($0.productName) is loaded" } ?? "No model loaded")
-                         : "Chat needs at least 8 GB of memory")
+                    Text(statusTitle)
                         .font(MFFont.headline).foregroundStyle(MFColor.ink)
                     Text(!supported ? "You can read saved chats on this Mac. Adding a model file won’t enable new replies."
                          : downloadsAllowed ? "One model runs at a time. Switching unloads the current model."

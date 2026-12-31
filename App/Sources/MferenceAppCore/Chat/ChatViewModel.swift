@@ -866,15 +866,17 @@ public final class ChatViewModel {
         return filesBlockedReason == nil
     }
 
-    /// Keep the order stable across reloads and respect any available
-    /// user preference. Without an install keep the draft for recovery.
-    private func fallBackForNewChat(from missing: AppModel) {
+    /// Prefer an installed model. Before the first install, follow the
+    /// onboarding order. If all models are blocked, show the lowest floor.
+    private func replacementModel(for missing: AppModel) -> AppModel {
         let candidates = [defaultModel()] + AppModel.engineModels
-        // Before the first install, show the same download as onboarding.
-        // If every model is blocked, show the lowest memory requirement.
-        let fallback = candidates.first { $0.isCurrent && $0 != missing && isUsable($0) }
+        return candidates.first { $0.isCurrent && $0 != missing && isUsable($0) }
             ?? AppModel.engineModels.first { option(for: $0)?.isMemoryLimited == false }
             ?? (option(for: .k2Horizon_3_7b)?.isMemoryLimited == true ? .k2Horizon_3_7b : .gemma4_12b)
+    }
+
+    private func fallBackForNewChat(from missing: AppModel) {
+        let fallback = replacementModel(for: missing)
         model = fallback
         if validateReview == nil { filesEnabled = newChatFilesEnabled }
         if missing != fallback, missing == newChatDefaults?.lastChatModel {
@@ -902,8 +904,7 @@ public final class ChatViewModel {
         guard hasLoadedOptions, option(for: model) == nil, !model.isCurrent else { return }
         historyTrimmed = false
         let retired = model
-        let candidates = [defaultModel()] + AppModel.engineModels
-        model = candidates.first { $0.isCurrent && isUsable($0) } ?? .gemma4_12b
+        model = replacementModel(for: retired)
         if let conversation = selectedConversation {
             let replacement = model
             modelNote = "\(retired.shortName) is no longer available. New replies use \(replacement.shortName)."

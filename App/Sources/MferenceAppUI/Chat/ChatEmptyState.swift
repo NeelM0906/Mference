@@ -107,6 +107,7 @@ struct ChatGreetingView: View {
             case .loadFailed:
                 return "\(name) couldn’t start. Close other apps to free memory and try again in Models."
             case .notInstalled, nil:
+                guard option != nil else { return "Check Models to see what’s available on this Mac. You can keep writing." }
                 return "Download \(name) in Models to start chatting. You can start writing now."
             default:
                 break

@@ -10,6 +10,7 @@ import Testing
         let library = FixtureModelLibrary(memoryGB: 4, gemma: .notInstalled, mini: .notInstalled, swift: .notInstalled)
         library.machine.chipName = "Apple M1"
         #expect(!ModelLibraryView.canRunChat(on: library.machine))
+        #expect(ModelLibraryView(library: library).statusTitle == "Chat needs at least 8 GB of memory")
         #expect(ModelLibraryView.catalog(library.entries, on: library.machine).isEmpty)
         #expect(ModelLibraryView.downloadable(library.entries, on: library.machine).isEmpty)
         try Snapshot.render(ModelLibraryView(library: library), name: "library-limited",
@@ -21,6 +22,7 @@ import Testing
         #expect(ModelLibraryView.catalog(installed.entries, on: installed.machine).map(\.id)
                 == [AppModel.gemma4_12b.modelID])
         #expect(ModelLibraryView.canRunChat(on: installed.machine))
+        #expect(ModelLibraryView(library: installed).statusTitle == "No model loaded")
         let supported = FixtureModelLibrary(memoryGB: 16, gemma: .notInstalled, mini: .notInstalled, swift: .notInstalled)
         #expect(ModelLibraryView.canRunChat(on: supported.machine))
     }
