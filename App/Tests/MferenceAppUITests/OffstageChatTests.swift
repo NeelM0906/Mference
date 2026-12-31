@@ -28,6 +28,7 @@ import Testing
 
             chat.newChat()
             try HarnessSnapshotTests.render(ChatView(model: chat), name: "chat-03-fresh")
+            #expect(chat.selectedID == nil)
             #expect(chat.messages.isEmpty)
             #expect(chat.draft.isEmpty)
         } catch {
