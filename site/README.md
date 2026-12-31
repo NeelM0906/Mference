@@ -24,10 +24,10 @@ python3 -m http.server 8080 --bind 127.0.0.1 --directory site
 ## Models
 
 Check the latest download against the release tag before editing the picker.
-Version 0.5.0 offers Gemma, MiniCPM5 and Swift-Qwen4. Pico and Alto require a
-source build. Alto is the site name for Muse-Glimmer 1.5, shown as Muse in
-the app. Link directly to `#models/alto`, `#models/pico` or a memory size like
-`#models/16`.
+Version 0.6.0 offers Pico from 8 GB, Mezzo and MiniCPM5 from 16 GB, and
+Alto and Swift-Qwen4 from 32 GB. Link directly to `#models/pico`,
+`#models/mezzo`, `#models/minicpm15b`, `#models/alto`, `#models/swiftqwen4`
+or a memory size like `#models/16`. Older Gemma and Muse links still work.
 
 In `data.js`, `disk` counts decimal GB across all files in
 [ProductWeights.swift](../Sources/MferenceEngine/ProductWeights.swift).
@@ -44,8 +44,9 @@ The guides reuse Find and add ten more views, for 26 captures in all.
 A direct link like `#features/notes` opens the corresponding feature.
 
 The 2688 × 1712 captures use isolated debug builds of the Mac app.
-The tour and guides show the 0.5.0 release (`bf7df164`) except for
-the Alto example, which shows main (`3a6194f8`).
+The tour, guides and film show 0.6.0 (`585dccbf`), except for Browser and
+Calendar, which use the 0.5.0 captures (`bf7df164`). Today shows Pico with
+8 GB of simulated memory. The model library shows all five choices at 32 GB.
 
 The [UI harness](../App/Scripts/ui-harness.sh) used in-memory stores,
 sample documents and scripted replies. The examples use the bundled

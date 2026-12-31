@@ -14,7 +14,7 @@ class Tour(HTMLParser):
         self.shots = []
         self.icons = []
         self.section = None
-        self.text = {"offline": [], "outgoing": [], "questions": [], "get-started": []}
+        self.text = {"front": [], "home": [], "offline": [], "outgoing": [], "questions": [], "get-started": []}
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
@@ -60,6 +60,14 @@ class SiteTests(unittest.TestCase):
                 self.assertGreater(int(enclosure.get("length", "0")), 0)
                 self.assertTrue(enclosure.get(sparkle + "edSignature", "").strip())
         self.assertEqual(builds, sorted(set(builds), reverse=True), "List each build once, newest first")
+
+    def test_download_requirements_include_eight_gb_macs(self):
+        for section in ("front", "home"):
+            with self.subTest(section=section):
+                self.assertIn("8 gb+ memory", self.tour.copy(section))
+        setup = self.tour.copy("get-started")
+        self.assertIn("at least 8 gb", setup)
+        self.assertIn("pico", setup)
 
     def test_download_features_have_a_tour_stop(self):
         names = [shot["data-feature"] for shot in self.tour.shots]

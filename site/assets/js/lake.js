@@ -41,8 +41,8 @@
     prev = -1,
     theme = 0,
     tw = 0,
-    ram = 16,
-    chosen = modelIndex("gemma"),
+    ram = 8,
+    chosen = modelIndex("pico"),
     anim = null,
     last = 0,
     playing = false,
@@ -91,7 +91,7 @@
     $("#facts p").textContent = f.blurb;
     $("#facts strong").textContent = f.disk.toFixed(2) + " GB";
     const memory = fits(f, ram) ? f.minRam + " GB+ memory" : "Needs " + f.minRam + " GB of memory";
-    $("#availability").textContent = [memory, f.base, f.sourceOnly && "Source builds only"].filter(Boolean).join(" · ");
+    $("#availability").textContent = [memory, f.base].filter(Boolean).join(" · ");
     $$(".modes button").forEach((b, i) => b.setAttribute("aria-pressed", ram === capacities[i]));
     $$("#summits button").forEach((b, i) => {
       b.setAttribute("aria-pressed", i === chosen);
@@ -100,7 +100,7 @@
   }
   function selectMemory(r) {
     ram = r;
-    chosen = modelIndex(r === 8 ? "pico" : r >= 32 ? "alto" : "gemma");
+    chosen = modelIndex(r === 8 ? "pico" : r >= 32 ? "alto" : "mezzo");
     details();
   }
   for (const r of capacities)
@@ -115,7 +115,7 @@
       details();
     }
     const b = btn("#summits", m.short, select);
-    b.ariaLabel = m.short + ", " + m.minRam + " GB minimum" + (m.sourceOnly ? ", source builds only" : "");
+    b.ariaLabel = m.short + ", " + m.minRam + " GB minimum";
     b.onpointerenter = (e) => {
       if (e.pointerType === "mouse") select();
     };
@@ -1023,7 +1023,7 @@
         guides.classList.toggle("scrolled", guides.scrollTop > 24);
       } else {
         if (name === "models") {
-          const model = modelIndex(section === "muse" ? "alto" : section);
+          const model = modelIndex(section === "muse" ? "alto" : section === "gemma" ? "mezzo" : section);
           if (model >= 0) {
             chosen = model;
             ram = data[chosen].minRam;

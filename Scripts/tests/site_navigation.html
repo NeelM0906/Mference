@@ -37,12 +37,15 @@
       await expect(() => !find("#range").inert, "Models did not open");
       find(".modes button").focus();
       await expect(() => motion.textContent === "Resume tour", "Focusing the model picker did not pause the tour");
-      const sourceLink = find("#fit a");
-      sourceLink.focus();
-      sourceLink.click();
-      await expect(() => !guides.hidden, "Source build guide did not open");
+      await expect(() => find("#facts h2").textContent.startsWith("Pico") &&
+        find('.modes button[aria-pressed="true"]').textContent === "8 GB", "Models did not start at 8 GB with Pico");
+      const installLink = find('#fit a[href="#developers/repack"]');
+      await expect(() => installLink, "Model installation link is missing");
+      installLink.focus();
+      installLink.click();
+      await expect(() => !guides.hidden && !find("#developers").hidden, "Model installation guide did not open");
       page.history.back();
-      await expect(() => focused(sourceLink), "Back lost focus on the source build link");
+      await expect(() => focused(installLink), "Back lost focus on the model installation link");
       find("#back").click();
       await expect(() => !find("#front").inert, "Home did not open");
 

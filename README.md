@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <b>Mac 0.5.0</b> · Apple silicon, 16 GB or more, macOS 26 or later<br>
+  <b>Mac 0.6.0</b> · Apple silicon, 8 GB or more, macOS 26 or later<br>
   <a href="https://github.com/NeelM0906/Mference/releases/latest/download/Mference.dmg">Download</a> ·
   <a href="#get-started">Get started</a> ·
   <a href="https://github.com/NeelM0906/Mference/releases">All releases</a>
@@ -27,16 +27,16 @@
 </p>
 
 <p align="center">
-  <a href="https://mference.app/assets/film/mference-launch.mp4?v=3"><img src="docs/assets/readme/film-poster.jpg" alt="Mference for Mac, showing the Today screen" width="520"></a><br>
-  <a href="https://mference.app/assets/film/mference-launch.mp4?v=3"><b>▶ Watch the 48-second preview</b></a><br>
+  <a href="https://mference.app/assets/film/mference-launch.mp4?v=4"><img src="docs/assets/readme/film-poster.jpg" alt="Mference for Mac, showing Today with Pico 3.7B selected" width="520"></a><br>
+  <a href="https://mference.app/assets/film/mference-launch.mp4?v=4"><b>▶ Watch the 48-second preview</b></a><br>
   <sub>The screenshots and preview use sample data and scripted replies.</sub>
 </p>
 
 ## What it does
 
-- **Start with Mezzo 12B.** On Macs with at least 16 GB, Mference offers
-  Mezzo and its image encoder on first run. On smaller supported Macs,
-  it offers [Pico](#models).
+- **Choose a model for your Mac.** On first launch, Mference offers
+  [Pico](#models) on Macs with 8 or 12 GB of memory. On Macs with 16 GB or
+  more, it offers Mezzo and its image encoder.
 - **Check an answer against your sources.** Open **File › Ask About Sources…**
   to compare meeting notes with a price table, inspect citations, verify a
   column total and edit an unsent draft. [Try it with local files](docs/SELECTED_SOURCES.md).
@@ -62,7 +62,7 @@
   to select saved passages and review a draft in a private chat. Check the
   numbered sources against the quoted lines or transcript times.
 - **Mail** drafts replies in your voice. You review each draft and press Send.
-  In 0.5.0, you can also search Apple Mail in chat with your permission.
+  With your permission, chat can also search Apple Mail.
 - **Skills** help you find recurring charges with Unpay, leave newsletters
   with Unsubscribe or check services against a public breach list with Leak
   check. Unsubscribe contacts only the senders you select and approve.
@@ -105,17 +105,17 @@ local services also need storage and memory.
 | [Swift-Qwen4 35B-A3B](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF) | Optional text model for larger Macs | IQ2_S, two files | 25.54 GB | 32 GB or more |
 | [Alto · 30B](https://huggingface.co/LordNeel/Mference-Alto-30B-GGUF) · Muse-Glimmer 1.5 | For coding and complex tasks | Exact-QAD 2.5bpw | 8.93 GB | 32 GB or more |
 
-The 0.5.0 download calls Mezzo **Gemma 4** and also offers MiniCPM5 and Swift-Qwen4.
-[Building from main](https://mference.app/#developers/build) adds Pico and Alto.
-Available memory and the size of your request also affect [what can run](docs/ENGINE.md#metal-prefill-and-memory-checks).
-The new names preserve saved chats, model choices and existing downloads.
+Open **Settings › Models** to see the downloads available for your Mac.
+Mezzo is the new name for Gemma 4 in Mference. Your chats, model choice and installed files stay in place.
+On an 8 GB Mac, memory can be tight with other apps open. Available memory and the
+size of your request affect [what can run](docs/ENGINE.md#metal-prefill-and-memory-checks).
 
 ## Get started
 
 1. Open the disk image and drag Mference to Applications.
-2. Open Mference and choose **Download Mezzo…** (**Download Gemma…**
-   in 0.5.0) or **Download Pico…** on smaller Macs. You can look around
-   while it downloads. You need no account.
+2. Open Mference and choose **Download Pico…** on Macs with less than 16 GB,
+   or **Download Mezzo…** on Macs with 16 GB or more. You can look around
+   while it downloads. No account is required.
 3. To try a file, choose a folder in Find, let it index, then turn on Files
    in a chat. Ask for the source and check it before relying on a date or
    amount. Web search, Mail, Calendar and speech are optional. Connected
@@ -125,11 +125,12 @@ The new names preserve saved chats, model choices and existing downloads.
    one encrypted checkpoint of up to 8 GiB. Private chats are excluded.
    Turn the option off to clear the checkpoint.
 
-An interrupted download continues in **Settings › Models**. To set up a Mac
-without a network, use the offline installer, which carries Mezzo. See
-[installation and recovery](App/docs/OFFLINE_INSTALLER.md).
-Optional models need your approval in **Settings › Models** and use
-`~/llm-models/gguf/` by default.
+An interrupted download continues in **Settings › Models**.
+Optional models need your approval and use `~/llm-models/gguf/` by default.
+
+The separate [offline installer](App/docs/OFFLINE_INSTALLER.md) includes
+Mezzo and requires at least 16 GB of memory. On an 8 GB or 12 GB Mac,
+use the standard app and download Pico before going offline.
 
 ## For developers
 
