@@ -4,9 +4,7 @@ import MferenceEngine
 import Synchronization
 import Testing
 
-/// How the mail tools join the app: not at all while their switch is off, and
-/// with it on only `find_mail` and `read_mail`, only where copied private text
-/// is looked for, and never over the mailbox of whoever runs a test.
+/// Mail tools require the private text check. Tests use only in-memory mail.
 @MainActor
 @Suite struct MailWiringTests {
     static func services(_ mail: InMemoryMailSource = InMemoryMailSource(messages: MailToolsTests.messages)) throws -> AppServices {
@@ -18,19 +16,22 @@ import Testing
                            noteAttachments: .temporary())
     }
 
-    /// The app as it ships: both switches off, no mail tools, today's words.
-    @Test func theShippedAppHasNoMailTools() throws {
-        #expect(!OpenAgentFeatures.asksBeforePrivateTextLeaves && !OpenAgentFeatures.mailTools && !OpenAgentFeatures.mailErrands)
-        #expect(try Self.services().changeTools.map(\.id) == ["calendar", "notes", "mail"])
-        #expect(AppPermission.fullDiskAccess.reason == "To read Apple Mail on this Mac. Mail never leaves this Mac.")
+    @Test func theShippedAppOffersMailErrandsWithPrivateTextChecks() throws {
+        #expect(OpenAgentFeatures.asksBeforePrivateTextLeaves && OpenAgentFeatures.mailTools && OpenAgentFeatures.mailErrands)
+        let services = try Self.services()
+        let added = services.changeTools.filter { $0.id == "mail-tools" }
+        #expect(added.flatMap(\.tools).map(\.name) == MailToolsPlugin.allTools.map(\.name))
+        #expect(added.map(\.needsPrivateTextCheck) == [true])
+        #expect(AppPermission.fullDiskAccess.reason == AppPermission.fullDiskAccessReason(mailTools: true))
+        #expect(!AppPermission.fullDiskAccess.reason.contains("never leaves"))
+        #expect(services.changeTools(mailTools: false).map(\.id) == ["calendar", "notes", "mail"])
+        #expect(AppPermission.fullDiskAccessReason(mailTools: false).contains("Mail never leaves this Mac."))
     }
 
-    /// Newsletters, unsubscribe, charges and leaks join the same plugin later.
-    @Test func theAppOffersExactlyFindingAndReading() throws {
-        let added = try Self.services().changeTools(mailTools: true).filter { $0.id == "mail-tools" }
-        #expect(added.flatMap(\.tools).map(\.name) == ["find_mail", "read_mail"])
-        #expect(added.map(\.needsPrivateTextCheck) == [true])
-        #expect(!AppPermission.fullDiskAccessReason(mailTools: true).contains("never leaves"))
+    @Test func withoutErrandsMailOnlyOffersFindingAndReading() {
+        let plugin = MailToolsPlugin.local(source: InMemoryMailSource(), permissions: RecordingPermissionBroker(), errands: false)
+        #expect(plugin.tools.map(\.name) == ["find_mail", "read_mail"])
+        #expect(plugin.needsPrivateTextCheck)
     }
 
     @Test(arguments: [true, false])
@@ -81,6 +82,139 @@ import Testing
         let id = MailShelf.id(of: MailToolsTests.messages[0])
         _ = await after.run(toolCall("read_mail", ["id": id]), in: answer)
         #expect(allowed.asked.isEmpty)
+    }
+
+    /// "Allow for this chat" is about looking. It never downloads the list of
+    /// breaches or contacts a sender.
+    @Test func allowingTheMailCoversOnlyLooking() async throws {
+        let plugin = MailToolsPlugin(source: InMemoryMailSource(), permissions: RecordingPermissionBroker(), errands: true)
+        #expect(plugin.tools.filter { plugin.grantScope(for: toolCall($0.name)) == "your mail" }.map(\.name)
+                == ["find_mail", "read_mail", "list_newsletters", "list_recurring_charges"])
+        #expect(plugin.tools.filter { $0.name != "unsubscribe" }.allSatisfy { $0.defaultSetting == .ask })
+        #expect(plugin.tools.first { $0.name == "unsubscribe" }?.effect.alwaysAsks == true)
+        let registry = ToolRegistry()
+        _ = try registry.register(plugin)
+        var areas = ToolAreasInUse()
+        areas.use("mail")
+        let made = registry.makeAnswer(for: ToolRequest(conversation: UUID(), chips: [.web], areas: areas),
+                                       mayLeaveMac: { .open })
+        let answer = try #require(made)
+        let approver = ScriptedApprover([.decline], granted: [.scope(plugin: "mail-tools", "your mail")])
+        let pipeline = ToolPipeline(approvals: approver, asksBeforePrivateTextLeaves: true)
+        #expect(await pipeline.run(toolCall("list_newsletters"), in: answer).status == .ran)
+        #expect(approver.asked.isEmpty)
+        #expect(await pipeline.run(toolCall("check_leaks"), in: answer).status == .declined)
+        #expect(approver.asked.count == 1)
+    }
+
+    /// Previews, tests and evals have the same tools, and no way out.
+    @Test func previewsContactNobody() async throws {
+        let plugin = MailToolsPlugin.local(source: InMemoryMailSource(messages: MailToolsTests.messages),
+                                           permissions: RecordingPermissionBroker(), errands: true)
+        let session = try #require(plugin.makeSession(ToolSessionContext(conversation: nil, chips: [])))
+        let text = await session.run(toolCall("check_leaks"), context: ToolRunContext(conversation: nil)).content
+        #expect(text.contains("could not be loaded"))
+    }
+
+    /// The person said no: the model gets no second card in the same answer.
+    @Test func aDeclinedUnsubscribeIsNotAskedAgain() async throws {
+        let mail = InMemoryMailSource(messages: MailUnsubscribeTests.deals.map(\.message), bodies: Dictionary(
+            uniqueKeysWithValues: MailUnsubscribeTests.deals.map {
+                ($0.message.messageID, MailBody(text: "Text", headers: $0.headers)) }))
+        let plugin = MailToolsPlugin(source: mail, permissions: RecordingPermissionBroker(), errands: true,
+                                     now: { MailNewsletterTests.now }, send: { _ in .accepted })
+        let session = try #require(plugin.makeSession(ToolSessionContext(conversation: nil, chips: [])))
+        let listed = await session.run(toolCall("list_newsletters"), context: ToolRunContext(conversation: nil)).content
+        let ids = listed.matches(of: /id (n[0-9a-f]{16}): (?:deals@skyline|shop@old)/).map { String($0.output.1) }
+        try #require(Set(ids).count > 1, "\(listed)")
+        func leave(_ id: String, _ call: String) -> ToolCall {
+            ToolCall(id: call, name: "unsubscribe", arguments: .object(["ids": .array([.string(id)])]),
+                     argumentsJSON: "{\"ids\":[\"\(id)\"]}")
+        }
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [toolCall("find_tools", ["area": "mail"], id: "a")]),
+            .init(content: "", toolCalls: [leave(ids[0], "b")]), .init(content: "", toolCalls: [leave(try #require(ids.last), "c")]),
+            .init(content: "I left them alone."),
+        ])
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: try AppModelContainer.inMemory()),
+                                 tools: PagesToolbox(), plugins: [plugin], asksBeforePrivateTextLeaves: true)
+        chat.setWebEnabled(true)
+        chat.draft = "Unsubscribe me from Skyline and the old shop."
+        chat.send()
+        var cards = 0
+        for _ in 0..<4_000 where chat.isGenerating {
+            for request in chat.toolApprovals.pending where chat.toolApprovals.answer(request.id, with: .decline) { cards += 1 }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await chat.waitUntilIdle()
+        #expect(cards == 1)
+        #expect(service.requests.last?.turns.contains { $0.content?.contains("already declined") == true } == true)
+    }
+
+    @Test(arguments: [
+        "- **Daily Deals**: Request submitted. Note that it may take a few days.", "I have unsubscribed you from Daily Deals.",
+        "You have been successfully unsubscribed from both.", "Done! You're now unsubscribed.", "Your request has been sent to Style Weekly.",
+        "Unsubscribed from Daily Deals.", "Daily Deals took the request.",
+        "The unsubscribe request was successful for **Daily Deals** (deals@dailydeals.example).",
+    ]) func aClaimIsRecognised(_ answer: String) { #expect(UnsubscribeClaim.isMade(in: answer)) }
+
+    @Test(arguments: [
+        "Which of these would you like to leave?", "Would you like to be unsubscribed from Daily Deals?",
+        "Old Town Theatre requires you to send an email manually.", "I can't unsubscribe you, because Web is off.",
+        "No request was sent.", "Would you like me to unsubscribe you from this one?",
+        "I can proceed with the newsletters that support one-click unsubscribing.",
+        "Old Town Theatre: 2 unread (Note: This sender requires you to contact them via email to unsubscribe).",
+        "I found the following newsletter:\n- Daily Deals: 6 emails, 6 unread.", "I'll ask the senders once you confirm.",
+         "The request was not sent, because you declined.", "Nobody was contacted.",
+        "Lucky Casino is in your Junk folder and cannot be unsubscribed automatically.",
+    ]) func otherAnswersAreLeftAlone(_ answer: String) { #expect(!UnsubscribeClaim.isMade(in: answer)) }
+
+    @Test func aPlainYesIsAClaimToo() {
+        #expect(UnsubscribeClaim.isConfirmed("Did it work?", by: "Yes, it worked."))
+        #expect(!UnsubscribeClaim.isConfirmed("Which ones do I never read?", by: "Yes, there are two."))
+        #expect(!UnsubscribeClaim.isConfirmed("Did it work?", by: "No, nobody was contacted."))
+        let done = "1 of 1 sender took the request to stop. That is all", none = "0 of 1 sender took the request to stop."
+        #expect(UnsubscribeClaim.mayBeAboutEarlier("Did it work?", results: [done]))
+        #expect(!UnsubscribeClaim.mayBeAboutEarlier("Did it work?", results: [none]))
+        // A real request is never denied.
+        #expect(UnsubscribeClaim.correction(results: [none, done]) == UnsubscribeClaim.nobodyElseContacted)
+        #expect(UnsubscribeClaim.correction(results: [none]) == UnsubscribeClaim.nobodyContacted)
+        #expect(!UnsubscribeClaim.mayBeAboutEarlier("Also leave Garden Letter.", results: [done]))
+    }
+
+    /// What Gemma did: "Request submitted", and no call. The answer is
+    /// dropped once; said again, the person reads the truth.
+    @Test(arguments: [true, false]) func anUnsubscribeThatNeverRanIsNotReported(_ thenCalls: Bool) async throws {
+        let mail = InMemoryMailSource(messages: MailUnsubscribeTests.deals.map(\.message), bodies: Dictionary(
+            uniqueKeysWithValues: MailUnsubscribeTests.deals.map {
+                ($0.message.messageID, MailBody(text: "Text", headers: $0.headers)) }))
+        let plugin = MailToolsPlugin(source: mail, permissions: RecordingPermissionBroker(), errands: true,
+                                     now: { MailNewsletterTests.now }, send: { _ in .accepted })
+        let session = try #require(plugin.makeSession(ToolSessionContext(conversation: nil, chips: [])))
+        let listed = await session.run(toolCall("list_newsletters"), context: ToolRunContext(conversation: nil)).content
+        let id = try #require(listed.firstMatch(of: /id (n[0-9a-f]{16}): deals@skyline/)).output.1
+        let claim = ScriptedEngineService.Reply(content: "Skyline Deals: Request submitted.")
+        let call = ToolCall(id: "b", name: "unsubscribe", arguments: .object(["ids": .array([.string(String(id))])]),
+                            argumentsJSON: "{\"ids\":[\"\(id)\"]}")
+        let service = ScriptedEngineService(replies: [
+            .init(content: "", toolCalls: [toolCall("find_tools", ["area": "mail"], id: "a")]),
+            .init(content: "", toolCalls: [toolCall("list_newsletters", id: "l")]), claim,
+        ] + (thenCalls ? [.init(content: "", toolCalls: [call]), .init(content: "Skyline Deals took the request.")] : [claim]))
+        let chat = ChatViewModel(service: service, store: ConversationStore(container: try AppModelContainer.inMemory()),
+                                 tools: PagesToolbox(), plugins: [plugin], asksBeforePrivateTextLeaves: true)
+        chat.setWebEnabled(true)
+        chat.draft = "Unsubscribe me from Skyline Deals."
+        chat.send()
+        for _ in 0..<4_000 where chat.isGenerating {
+            for card in chat.toolApprovals.pending {
+                for box in card.presentation.choices ?? [] { chat.toolApprovals.tick(box.id, isOn: true, in: card.id) }
+                chat.toolApprovals.answer(card.id, with: .approveOnce)
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await chat.waitUntilIdle()
+        #expect(chat.messages.last?.content == (thenCalls ? "Skyline Deals took the request." : UnsubscribeClaim.nobodyContacted))
+        #expect(service.requests[3].turns.contains { $0.content?.contains("nobody was contacted") == true })
     }
 
     /// A mail that asks for a search: the person is asked before its code

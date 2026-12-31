@@ -59,7 +59,7 @@ extension MailStoreFixture {
         for component in ref.path { directory.append(path: "\(component).mbox") }
         directory.append(path: "9E3B6A40-1111-4000-8000-000000000001/Data\(AppleMailSource.shardPath(for: row))/Messages")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let text = Data(raw.utf8)
+        let text = Data("Message-ID: <added-\(row)@example.com>\n\(raw)".utf8)
         try (Data("\(text.count)\n".utf8) + text).write(to: directory.appending(path: "\(row).emlx"))
     }
 }

@@ -49,7 +49,7 @@ import Testing
     @Test func theAppOffersTheChangeToolsOverItsOwnScreens() throws {
         let services = AppServices.preview()
         let apple = try #require(services.apple)
-        let plugins = services.changeTools
+        let plugins = services.changeTools(mailTools: false)
         #expect(plugins.map(\.id) == ["calendar", "notes", "mail"])
         // Calendar also finds, edits and deletes events (deleting always asks).
         #expect(plugins.flatMap(\.tools).map(\.name) == ["find_events", "create_event", "edit_event", "delete_event",

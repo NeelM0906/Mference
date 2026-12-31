@@ -12,15 +12,15 @@ enum MailText {
     /// One field on one line: it cannot start another field, close the fence,
     /// call a tool or pass for one of the app's source numbers.
     static func line(_ text: String, limit: Int? = 200) -> String {
-        ToolPresentation.line(plain(text), limit: limit)
+        // Last, as leaving out an invisible character can bring two signs together.
+        ToolEvidenceText.external(plain(ToolPresentation.line(text, limit: limit)))
     }
 
-    /// `text` without what the model or the app would read as more than text:
-    /// the model's control words and the fence need "<" and ">", the app's
-    /// source numbers square brackets. Scalar by scalar, so it does not
-    /// depend on what counts as one character. More accents than any writing
-    /// uses are dropped.
-    static func plain(_ text: String) -> String {
+    /// `text` with its bracketed numbers rewritten, as the app would read them
+    /// as its own source numbers, and without more accents than any writing
+    /// uses. Scalar by scalar, so it does not depend on what counts as one
+    /// character.
+    private static func plain(_ text: String) -> String {
         let scalars = Array(text.unicodeScalars)
         var result = String.UnicodeScalarView()
         var marks = 0
@@ -39,8 +39,6 @@ enum MailText {
             default: marks = 0
             }
             switch scalar {
-            case "<": result.append("‹")
-            case ">": result.append("›")
             case "[":
                 closing = numberEnd(index)
                 result.append(closing == nil ? "[" : "［")
@@ -65,6 +63,16 @@ enum MailText {
     /// write any name, somebody else's address included.
     static func person(name: String, address: String) -> String {
         name.isEmpty || name == address ? line(address) : "\(line(address)) (\(line(name)))"
+    }
+
+    /// "1 email", "3 emails".
+    static func count(_ number: Int, _ noun: String) -> String {
+        "\(number.formatted(.number.locale(Locale(identifier: "en_US")))) \(noun)\(number == 1 ? "" : "s")"
+    }
+
+    /// "14 September 2026".
+    static func day(_ date: Date) -> String {
+        AppleChangeTools.spoken(date, time: false).split(separator: " ").dropFirst().joined(separator: " ")
     }
 
     /// `items` in pages of at most `count` entries and `limit` characters,

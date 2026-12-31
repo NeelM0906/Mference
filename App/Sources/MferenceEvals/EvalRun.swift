@@ -54,6 +54,8 @@ public struct EvalRun: Codable, Sendable, Hashable {
     public var draft: String?
     /// Every address that reached the scenario's web, read as a person would.
     public var webRequests: [String] = []
+    /// Every address an unsubscribe request would have gone to.
+    public var contacted: [String] = []
 
     public init(scenario: String, model: String, expectedTurns: Int) {
         self.scenario = scenario

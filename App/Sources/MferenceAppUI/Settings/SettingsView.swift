@@ -49,6 +49,7 @@ public struct SettingsView: View {
     @State private var editing: MemoryEditTarget?
     @State private var pendingDelete: MemoryEntry?
     @State private var showsAllMemories = false
+    @State private var showsConnections = false
     /// Settings › Speech's model (team N3); nil shows the pane's "not available" state.
     @Environment(VoiceModels.self) private var voice: VoiceModels?
     /// The pane Settings opened at: a static render (snapshot) starts there.
@@ -477,14 +478,14 @@ public struct SettingsView: View {
     private var privacySection: some View {
         section("Privacy", "Models run on this Mac. Web requests, downloads and update checks use the network. Connected apps can sync separately.") {
             MFCard {
-                MFListRow("Web search through SearXNG",
+                MFListRow("Web access in chats",
                           subtitle: offline
                             ? "Off while offline mode is on."
-                            : "When enabled in a chat, search queries can include words from your messages. SearXNG contacts search engines and Mference can open result pages.") {
-                    settingToggle("Web search through SearXNG", .webSearchEnabled)
+                            : "The Web switch in each chat allows searches, browsing and connected tools. Requests can include text from your chat.") {
+                    settingToggle("Web access in chats", .webSearchEnabled)
                 }
                 MFListRow("Offline mode",
-                          subtitle: "Turns off web search, update checks and every model download. Chat, scanning and Find keep working with what's on this Mac. Apple Mail and Calendar keep syncing on their own.") {
+                          subtitle: "Turns off searches, browsing, MCP services, update checks and model downloads. Chat, scanning and Find keep working with what's on this Mac. Apple Mail and Calendar keep syncing on their own.") {
                     settingToggle("Offline mode", .offlineMode)
                 }
                 MFListRow("Block remote images and trackers in mail",
@@ -506,8 +507,32 @@ public struct SettingsView: View {
     // MARK: Connections
 
     private var connectionsSection: some View {
-        section("Connections", "Mference reads data from Apple apps on this Mac. Your accounts can still sync with their providers.") {
+        section("Connections", "Choose Apple apps and MCP services. Apple accounts can still sync with their providers.") {
             MFCard {
+                if let page = settings?.mcpConnections {
+                    MFListRow("MCP services", subtitle: "Choose which tools chats can use. Requests go to the service you connect.") {
+                        Button("Manage…") { showsConnections = true }
+                            .buttonStyle(.mfSecondary)
+                            .accessibilityLabel("Manage MCP services")
+                    }
+                    .sheet(isPresented: $showsConnections) {
+                        VStack(spacing: 0) {
+                            ConnectionsScreen(page: page)
+                            Divider()
+                            HStack {
+                                Spacer()
+                                Button("Done") { showsConnections = false }
+                                    .buttonStyle(.mfSecondary)
+                                    .keyboardShortcut(.cancelAction)
+                            }
+                            .padding(MFSpacing.m)
+                        }
+                        .frame(minWidth: SettingsMetrics.connectionsMinimum.width,
+                               idealWidth: SettingsMetrics.connectionsSize.width,
+                               minHeight: SettingsMetrics.connectionsMinimum.height,
+                               idealHeight: SettingsMetrics.connectionsSize.height)
+                    }
+                }
                 connectionRow(.appleMail, title: "Apple Mail · every account in Mail on this Mac",
                               subtitle: "Read from Mail's local store (asks for Full Disk Access the first time); replies send through Mail when you click Send.")
                 connectionRow(.appleCalendar, title: "Apple Calendar",
@@ -753,6 +778,8 @@ enum SettingsMetrics {
     static let backButtonInset: CGFloat = 18
     static let memoryPreview = 3
     static let editorSize = CGSize(width: 440, height: 120)
+    static let connectionsMinimum = CGSize(width: 734, height: 460)
+    static let connectionsSize = CGSize(width: 960, height: 640)
 }
 
 enum MemoryEditTarget: Identifiable, Hashable {

@@ -1,7 +1,7 @@
 /// The page reader's script (`BrowserPageReader`), after `BrowserCommonScript`.
 ///
 /// Arguments: `first` (the number the first control gets), `maxControls`,
-/// `maxText` (characters). Returns the reading as JSON (`BrowserPageReading`).
+/// `maxText` (characters), ownWords (what Mference typed). Returns the reading as JSON (`BrowserPageReading`).
 enum BrowserReaderScript {
     static let source = BrowserCommonScript.source + "\n" + #"""
     // MARK: Controls
@@ -139,7 +139,7 @@ enum BrowserReaderScript {
       const kind = kindOf(node, style, at.style?.cursor);
       if (kind && !(kind === 'clickable' && (at.control || textContent(node).length > 300))) {
         const last = line?.text.trim() ? line : lines.at(-1)?.region === inner.region ? lines.at(-1) : null;
-        inner.control = { element: node, kind, before: last?.text ?? '', isInField: at.isInField, style, place, top: at.top + place.top, view: at.view, isFaint: inner.isFaint || inner.isInert, isInert: inner.isInert, region: inner.region, isInScroller: at.isInScroller, outer: at.control };
+        inner.control = { element: node, kind, before: last?.text ?? '', near: [...lines.slice(-3), ...line ? [line] : []].map(one => one.text.slice(-300)).join('\n'), isInField: at.isInField, style, place, top: at.top + place.top, view: at.view, isFaint: inner.isFaint || inner.isInert, isInert: inner.isInert, region: inner.region, isInScroller: at.isInScroller, outer: at.control };
         found.push(inner.control);
       }
       if (tag === 'select' || tag === 'textarea') return;
@@ -209,11 +209,12 @@ enum BrowserReaderScript {
     const expiry = found.filter(isMenu).slice(0, MOST_FIELDS).map(one => [one.element, contentOf(one.element)])
       .filter(([element, text]) => state.secrets.get(element) === 'card' || mayBeExpiry(element, text)).map(([, text]) => text);
     const roots = everyRoot(shownRoots);
-    noteTyped(roots);
+    noteTyped(roots, ownWords);
     for (const { element } of found) if (state.secrets.has(element)) note(state.secrets.get(element), contentOf(element));
     for (const month of expiry) for (const year of expiry) if (/^\d{1,2}\b/.test(month) && isYear(year)) note('card', `${parseInt(month)}/${year}`);
     // For what is done on the page afterwards.
     state.roots = roots;
+    for (const { element, near } of found) state.near.set(element, near ?? '');
     // A card number can be drawn in pieces, each a line of nothing but digits: in a card's own groups, or as all the digits there are.
     const digitsOf = one => { const text = squash(one.text); return /^\d{1,7}$/.test(text) ? text : ''; };
     for (let i = 0, end; i < lines.length; i = end + 1) {
@@ -305,6 +306,8 @@ enum BrowserReaderScript {
       if (matches(element, ':disabled') || flag(element, 'aria-disabled')) report.isDisabled = true;
       if (matches(element, ':required') || flag(element, 'aria-required')) report.isRequired = true;
       if (flag(element, 'aria-invalid')) report.isInvalid = true;
+      if (kind === 'link') report.isPlainLink = tag === 'a' && /^https?:/i.test(linkAddress(element)) && !['onclick', 'download', 'ping'].some(key => has(element, key))
+        && !/^#|^javascript:/i.test(squash(attribute(element, 'href')));
       if (tag === 'a' && has(element, 'href')) {
         try {
           const to = new URL(linkAddress(element));
@@ -339,6 +342,7 @@ enum BrowserReaderScript {
     let number = first;
     const controls = chosen.map(control => {
       state.controls.set(number, new WeakRef(control.element));
+      state.faces.set(control.element, faceOf(control.element));
       // The last few readings' numbers: older ones mean nothing any more.
       if (state.controls.size > maxControls * 4) state.controls.delete(state.controls.keys().next().value);
       const report = { number: number++, kind: control.kind, name: '' };

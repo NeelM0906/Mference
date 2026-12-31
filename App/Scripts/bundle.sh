@@ -270,6 +270,11 @@ fi
 # Native day and night illustrations.
 ditto --norsrc --noextattr "$RESOURCES_SRC/Scenery" "$STAGING/Contents/Resources/Scenery"
 
+# Mference's own skills, listed only while the app has their tools.
+if [[ -d "$RESOURCES_SRC/Skills" ]]; then
+    ditto --norsrc --noextattr "$RESOURCES_SRC/Skills" "$STAGING/Contents/Resources/Skills"
+fi
+
 # The app icon (CFBundleIconFile), built from docs/assets/mference-app-icon.png.
 cp "$RESOURCES_SRC/AppIcon.icns" "$STAGING/Contents/Resources/AppIcon.icns"
 

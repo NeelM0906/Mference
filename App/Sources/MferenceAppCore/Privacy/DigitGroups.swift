@@ -6,31 +6,37 @@ import Foundation
 struct DigitGroups {
     struct Group {
         let range: Range<String.Index>
-        let digits: [UInt8]
+        let digits: ArraySlice<UInt8>
         /// What joins it to the group before: a space, a dash, ") ". Nil when
         /// the two are not parts of one number.
         let join: Substring?
-        /// Part of a date or a clock time.
-        var isDateOrTime = false
+        /// Part of a date, a clock time or another detail.
+        var isTaken = false
     }
 
     let text: String
     private(set) var groups: [Group] = []
+    /// Every digit of the text, one after another; the groups share it.
+    private let digits: [UInt8]
 
     init(_ text: String) {
         self.text = text
+        var all: [UInt8] = []
+        var found: [(range: Range<String.Index>, digits: Range<Int>, join: Substring?)] = []
         var index = text.startIndex
         while let start = text[index...].firstIndex(where: { Self.digit($0) != nil }) {
-            var digits: [UInt8] = []
+            let first = all.count
             var end = start
             while end < text.endIndex, let digit = Self.digit(text[end]) {
-                digits.append(digit)
+                all.append(digit)
                 end = text.index(after: end)
             }
-            let gap = groups.last.map { text[$0.range.upperBound..<start] }
-            groups.append(Group(range: start..<end, digits: digits, join: gap.flatMap { Self.joins($0) ? $0 : nil }))
+            let gap = found.last.map { text[$0.range.upperBound..<start] }
+            found.append((start..<end, first..<all.count, gap.flatMap { Self.joins($0) ? $0 : nil }))
             index = end
         }
+        digits = all
+        groups = found.map { Group(range: $0.range, digits: all[$0.digits], join: $0.join) }
         markDatesAndTimes()
     }
 
@@ -48,7 +54,9 @@ struct DigitGroups {
         return found
     }
 
-    func digits(_ window: Range<Int>) -> [UInt8] { groups[window].flatMap(\.digits) }
+    func digits(_ window: Range<Int>) -> [UInt8] {
+        Array(digits[groups[window.lowerBound].digits.startIndex..<groups[window.upperBound - 1].digits.endIndex])
+    }
 
     func range(_ window: Range<Int>) -> Range<String.Index> {
         groups[window.lowerBound].range.lowerBound..<groups[window.upperBound - 1].range.upperBound
@@ -60,12 +68,20 @@ struct DigitGroups {
     /// Whether the number goes on past the window with the punctuation used
     /// inside it, like the parts of an ISBN or a version.
     func isPartOfLonger(_ window: Range<Int>) -> Bool {
-        let inside = Set(joins(window).joined().filter { !$0.isWhitespace })
         let before = groups[window.lowerBound].join
         let after = window.upperBound < groups.count ? groups[window.upperBound].join : nil
-        return [before, after].contains { join in
-            guard let join, !join.contains(where: \.isWhitespace) else { return false }
-            return join.contains(where: inside.contains)
+        let outside = [before, after].compactMap(\.self).filter { !$0.contains(where: \.isWhitespace) }
+        guard !outside.isEmpty else { return false }
+        let inside = joins(window)
+        return outside.joined().contains { mark in inside.contains { $0.contains(mark) } }
+    }
+
+    /// Keeps the groups in `ranges` (sorted, none overlapping) out of phone numbers.
+    mutating func take(_ ranges: [Range<String.Index>]) {
+        var next = ranges[...]
+        for index in groups.indices {
+            next = next.drop { $0.upperBound <= groups[index].range.lowerBound }
+            if let range = next.first, range.overlaps(groups[index].range) { groups[index].isTaken = true }
         }
     }
 
@@ -100,15 +116,15 @@ struct DigitGroups {
             let range = groups[index].range
             if let next = character(at: range.upperBound), next == ":",
                let after = character(at: text.index(after: range.upperBound)), Self.digit(after) != nil {
-                groups[index].isDateOrTime = true
+                groups[index].isTaken = true
             }
             if let before = character(before: range.lowerBound), before == ":",
                let earlier = character(before: text.index(before: range.lowerBound)), Self.digit(earlier) != nil {
-                groups[index].isDateOrTime = true
+                groups[index].isTaken = true
             }
             let window = index..<(index + 3)
             if window.upperBound <= groups.count, isDate(window) {
-                for part in window { groups[part].isDateOrTime = true }
+                for part in window { groups[part].isTaken = true }
             }
         }
     }

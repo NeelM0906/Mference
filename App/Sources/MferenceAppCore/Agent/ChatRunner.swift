@@ -258,6 +258,10 @@ public final class ChatRunner {
     private var toolSessionEnded = false
     /// The answer was sent back once to search before citing.
     private var askedToSearch = false
+    /// The same for an unsubscribe it reported and never made.
+    private var askedToUnsubscribe = false
+    /// `unsubscribe` reached a sender in this answer.
+    private var askedSenders = false
     /// Cuts short the tool call in progress (it returns what it has).
     private var cancelToolWork: (() -> Void)?
     /// Cuts short a round in which the model may still call tools.
@@ -435,6 +439,7 @@ public final class ChatRunner {
                 // Sent back to search: said on this request.
                 var searchNote: String?
                 if askedToSearch, offerTools, !ranTool, await maySearch() { searchNote = Self.searchBeforeCitingNote }
+                if askedToUnsubscribe, !askedSenders, offerTools { searchNote = UnsubscribeClaim.callFirstNote }
                 // Writes that finished after an earlier answer stopped: the
                 // model hears what they did before this request.
                 let late = host?.takeLateNotes(conversationID: conversation.id) ?? []
@@ -751,9 +756,11 @@ public final class ChatRunner {
                                     windows.append((window, count))
                                 }
                             }
+                            // Whoever's tool it is: a no holds for the rest of the answer.
+                            if key != nil, mark == .declined { declinedWrites.insert(call.name) }
+                            if call.name == MailToolsPlugin.unsubscribe.name, mark == .done { askedSenders = true }
                             if key != nil, ChatWriteIntent.isBuiltIn(tools.known[call.name]?.plugin) {
                                 attemptedWrites.insert(call.name)
-                                if mark == .declined { declinedWrites.insert(call.name) }
                                 let hold = result.status == .answeredByHook ? FileWriteHold(rawValue: result.fullContent) : nil
                                 if (mark != .notRun || stillRunning || hold != nil), result.fullContent != ToolPipeline.noChangeRequested {
                                     // Replace a malformed or premature proposal
@@ -883,6 +890,16 @@ public final class ChatRunner {
                     return
                 }
 
+                // Senders reported as asked that nobody asked: once, the
+                // answer is dropped and the model calls the tool first.
+                let falselyUnsubscribed = claimsUnsubscribe(summary.content, tools: tools, in: conversation)
+                if falselyUnsubscribed, offerTools, !askedToUnsubscribe, !declinedWrites.contains(MailToolsPlugin.unsubscribe.name),
+                   offered(tools).contains(where: { $0.name == MailToolsPlugin.unsubscribe.name }) {
+                    askedToUnsubscribe = true
+                    discardRound()
+                    continue
+                }
+
                 // Source numbers with web search offered and nothing searched:
                 // once, the answer is dropped and the model searches first.
                 // (Sources earlier answers found may be cited again.)
@@ -939,6 +956,10 @@ public final class ChatRunner {
                     content = ChatWriteIntent.answer(prose, to: user.content, receipts: receiptLines)
                 } else {
                     content = prose
+                }
+                if falselyUnsubscribed {
+                    content = UnsubscribeClaim.correction(results: store.history(in: conversation)
+                        .filter { $0.toolName == MailToolsPlugin.unsubscribe.name }.map(\.content))
                 }
                 // Append once to the same text the UI and transcript receive.
                 // Never resubmit a turn, alter a receipt or replace streamed prose.
@@ -1627,6 +1648,18 @@ public final class ChatRunner {
         stats.add(summary, elapsed: clock.now - started, firstToken: firstToken)
         host?.answerStatsChanged(stats, conversationID: conversation.id)
         return summary
+    }
+
+    /// The answer says that senders were asked to stop, and none was.
+    private func claimsUnsubscribe(_ answer: String, tools: ToolAnswer?, in conversation: Conversation) -> Bool {
+        let name = MailToolsPlugin.unsubscribe.name
+        guard !askedSenders, tools?.known[name]?.plugin is MailToolsPlugin else { return false }
+        let history = store.history(in: conversation)
+        // Only a chat that listed newsletters is about leaving one.
+        guard history.contains(where: { $0.toolName == MailToolsPlugin.listNewsletters.name }) else { return false }
+        let request = history.last { $0.role == .user }?.content ?? ""
+        guard UnsubscribeClaim.isMade(in: answer) || UnsubscribeClaim.isConfirmed(request, by: answer) else { return false }
+        return !UnsubscribeClaim.mayBeAboutEarlier(request, results: history.filter { $0.toolName == name }.map(\.content))
     }
 
     /// Drops what a cut-short round streamed.

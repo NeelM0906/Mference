@@ -182,6 +182,7 @@ public final class ChatViewModel {
     @ObservationIgnored private let limits: (any ChatLimiting)?
     /// Checks and records what tool calls send out of the Mac.
     @ObservationIgnored private let outbound: any OutboundChecking
+    @ObservationIgnored private let browser: BrowserAgent?
     @ObservationIgnored private let asksBeforePrivateTextLeaves: Bool
     /// The running answer's tools: a mode change applies to its next call.
     @ObservationIgnored private var runningTools: ToolAnswer?
@@ -448,9 +449,11 @@ public final class ChatViewModel {
                 plugins: [any ToolPlugin] = [],
                 livePlugins: @escaping @MainActor () -> [any ToolPlugin] = { [] },
                 limits: (any ChatLimiting)? = nil,
-                outbound: any OutboundChecking = UncheckedOutbound(),
+                browser: BrowserAgent? = nil,
+                outbound: any OutboundChecking = PrivacyCheck(),
                 asksBeforePrivateTextLeaves: Bool = OpenAgentFeatures.asksBeforePrivateTextLeaves) {
         self.service = service
+        self.browser = browser
         self.outbound = outbound
         self.asksBeforePrivateTextLeaves = asksBeforePrivateTextLeaves
         self.toolApprovals = toolApprovals ?? ToolApprovals()
@@ -589,6 +592,7 @@ public final class ChatViewModel {
     /// opt-in never carries into another, private or not.
     public func newChat(isPrivate: Bool = false) {
         saveDraft()
+        if self.isPrivate, let selectedID { browser?.chatEnded(selectedID) }
         // Two unsaved chats have no IDs to distinguish their source reviews.
         if selectedID == nil { reviewSession = UUID() }
         draft = ""
@@ -619,6 +623,7 @@ public final class ChatViewModel {
         guard let conversation = try? store.conversation(id: id) else { return }
         let previous = selectedID
         if previous != id {
+            if isPrivate, let previous { browser?.chatEnded(previous) }
             saveDraft()
             let saved = savedDrafts.removeValue(forKey: id)
             validateReview = saved?.validateReview
@@ -680,6 +685,7 @@ public final class ChatViewModel {
         }
         toolSettings.forgetChat(id)
         limits?.forgetChat(id)
+        browser?.chatEnded(id)
         toolApprovals.revokeGrants(in: id)
         lateNotes[id] = nil
         retryNotes[id] = nil
@@ -914,6 +920,7 @@ public final class ChatViewModel {
         }
         if enabled { reviewSession = UUID() }
         webEnabled = enabled
+        if !enabled, let selectedID { browser?.chatEnded(selectedID) }
         if let conversation = selectedConversation {
             try? store.update(conversation) { $0.webEnabled = enabled }
         }
@@ -1092,6 +1099,7 @@ public final class ChatViewModel {
                 }
             }
         }
+        if value != isPrivate, let selectedID { browser?.chatEnded(selectedID) }
         isPrivate = value
         if generatingConversationID == selectedID { runningTools?.updatePrivacy(isPrivate: value) }
         guard let conversation else { return }
@@ -1772,7 +1780,8 @@ public final class ChatViewModel {
            personWrote.allSatisfy(ChatActionContext.isPlainText) {
             // Change just this request. Keep registered names, custom
             // plugins, saved settings and per-chat permissions intact.
-            for plugin in registry.plugins where ChatWriteIntent.isBuiltIn(plugin) {
+            for plugin in registry.plugins where ChatWriteIntent.isBuiltIn(plugin)
+                || plugin is MailToolsPlugin || plugin is SkillsPlugin {
                 for tool in plugin.tools { request.settings[tool.name] = .off }
             }
         }
@@ -2138,6 +2147,7 @@ public final class ChatViewModel {
         memoryReader = nil
         runner = nil
         runningTools = nil
+        browser?.answerEnded(conversationID)
         answerProgress = nil
         streaming = nil
         isGenerating = false

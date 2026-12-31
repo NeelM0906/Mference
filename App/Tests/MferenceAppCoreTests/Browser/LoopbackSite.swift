@@ -19,6 +19,8 @@ final class LoopbackSite: Sendable {
     private let log = Mutex<[Request]>([])
     let port: UInt16
 
+    /// What arrived, but for the pages themselves being read.
+    var sent: [Request] { log.withLock { $0.filter { $0.method != "GET" || $0.path.hasPrefix("/sent") } } }
     var all: [Request] { log.withLock { $0 } }
     var paths: [String] { all.map(\.path) }
 

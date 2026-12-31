@@ -91,7 +91,9 @@ final class MailShelf: Sendable {
             // Only one folder of an account has the role; a second "Spam" is
             // listed with the person's own folders.
             let more = try await source.messages(in: [.other], limit: Self.depth)
-            return Listing(messages: (found + more.filter { $0.mailbox.kind == kind }).sorted { $0.date > $1.date },
+            let known = Set(found.map(\.occurrence))
+            let others = more.filter { Self.kind(of: $0.mailbox) == kind && !known.contains($0.occurrence) }
+            return Listing(messages: (found + others).sorted { $0.date > $1.date },
                            since: [found, more].compactMap(Self.cut).max())
         }
         // By the folder's name for the same reason, and by its row, as Gmail
@@ -106,13 +108,75 @@ final class MailShelf: Sendable {
             }
         }
         let messages = found.filter {
-            !aside.contains($0.mailbox.kind) && !left.contains($0.occurrence) && $0.date > unknown ?? .distantPast
+            !aside.contains(Self.kind(of: $0.mailbox)) && !left.contains($0.occurrence) && $0.date > unknown ?? .distantPast
         }
         return Listing(messages: messages, since: [Self.cut(found), unknown].compactMap(\.self).max())
     }
 
     /// The date of the last message when there may be more after it.
     private static func cut(_ found: [MailMessageSummary]) -> Date? { found.count < depth ? nil : found.last?.date }
+
+    /// Who has mail in Junk, and the accounts (`MailboxRef.accountKey`) where
+    /// that is the whole answer.
+    struct Junk: Sendable {
+        var senders: Set<String> = []
+        var accounts: Set<String> = []
+        /// Senders in a folder that may be Junk, for all anybody here knows.
+        var unsure: Set<String> = []
+    }
+
+    /// Every Junk folder, read whole. An account without one that is known is
+    /// left out: any of its folders may be Junk under a name nobody here knows,
+    /// so who has mail in one is not certain in the other accounts either. Mail
+    /// kept On My Mac can come from any account, and needs them all. When
+    /// a folder is too full to be read whole, anybody could be in it unseen, so
+    /// no account counts. `again` takes a fresh look at the store.
+    func junk(again: Bool = false) async throws -> Junk {
+        if again {
+            await source.reload()
+            state.withLock { $0.looked = true }
+        }
+        var junk = Junk(), isWhole = true
+        let boxes = try await source.mailboxes().mailboxes
+        junk.accounts = Set(boxes.map(\.ref).filter { Self.kind(of: $0) == .junk }.map(\.accountKey))
+        for box in boxes.map(\.ref) {
+            let isJunk = Self.kind(of: box) == .junk
+            guard isJunk || Self.kind(of: box) == .other && !junk.accounts.contains(box.accountKey) else { continue }
+            try Task.checkCancellation()
+            let found = try await source.messages(in: .mailbox(box.url), limit: Self.deepest)
+            let senders = found.map { $0.senderAddress.lowercased() }
+            if isJunk { junk.senders.formUnion(senders) } else { junk.unsure.formUnion(senders) }
+            if found.count >= Self.deepest { isWhole = false }
+        }
+        if !isWhole { junk.accounts = [] }
+        if !junk.accounts.union(["local"]).isSuperset(of: boxes.map(\.ref.accountKey)) { junk.accounts.remove("local") }
+        return junk
+    }
+
+    /// What the person's accounts are called, by `MailboxRef.accountKey`.
+    func accountNames() async throws -> [String: String] {
+        Dictionary([("local", "mail kept on this Mac")] + (try await source.accounts()).map { ($0.id, $0.name) },
+                   uniquingKeysWith: { first, _ in first })
+    }
+
+    /// `MailboxRef.kind` knows Junk by its English names only.
+    static func kind(of mailbox: MailboxRef) -> MailboxRef.Kind {
+        guard mailbox.kind == .other, let name = mailbox.path.last, junkNames.contains(plain(name)) else { return mailbox.kind }
+        return .junk
+    }
+
+    private static let junkNames = Set([
+        "Junk Mail", "Junk-E-Mail", "Spamverdacht", "Unerwünscht", "Courrier indésirable", "Indésirables", "Pourriel",
+        "Correo no deseado", "No deseado", "Posta indesiderata", "Indesiderata", "Lixo eletrônico", "Correio não solicitado",
+        "Ongewenste e-mail", "Ongewenst", "Skräppost", "Uønsket mail", "Uønsket e-post", "Søppelpost", "Roskaposti",
+        "Wiadomości-śmieci", "Nevyžádaná pošta", "Önemsiz E-posta", "Нежелательная почта", "Спам", "迷惑メール",
+        "垃圾邮件", "垃圾郵件", "스팸", "스팸함", "정크 메일",
+    ].map(plain))
+
+    /// Letters only, without case and accents.
+    private static func plain(_ name: String) -> String {
+        name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).filter(\.isLetter)
+    }
 
     /// The messages of `kind` back to `oldest`, or in a very full folder to
     /// `end`: nobody knows whether mail as old as that is one of them, so it
@@ -184,25 +248,58 @@ final class MailShelf: Sendable {
         var text: MailBody? { if case .its(let body) = self { body } else { nil } }
     }
 
-    /// Files are named after the row, so the file itself has to show whose
-    /// text it is: by the Message-ID in the list or, when the list has none,
-    /// by the same sender and subject. Whatever is missing or unclear is not
-    /// the same.
     private func file(of message: MailMessageSummary) async throws -> File {
         let body: MailBody
         do { body = try await source.body(of: message) } catch MailSourceError.messageNotFound { return .missing }
-        if let id = Self.messageID(of: message) {
-            return body.headers["message-id"].map(Self.bare) == id ? .its(body) : .unproven
-        }
-        let plain = { (subject: String) in subject.filter { !$0.isWhitespace }.lowercased() }
-        guard let sender = body.headers["from"].flatMap(Self.address), sender == message.senderAddress.lowercased(),
-              plain(MailMessageParser.decodeHeader(body.headers["subject"] ?? "")) == plain(message.subject)
-        else { return .unproven }
+        guard Self.shows(MailHeaders(body.headers), message) else { return .unproven }
+        if Self.messageID(of: message) != nil { return .its(body) }
         // Two messages can share both. The file says when it was sent, only
         // the list when it came, so the list must still have this one here.
         await source.reload()
         let now = try await first(marked: Self.mark(of: message)) { Self.isSamePlace($0, message) }
         return now.map { Self.isSamePlace($0, message) } == true ? .its(body) : .unproven
+    }
+
+    /// The mail server's own check says the sender may not be who it claims to be.
+    struct Forged: Error {}
+
+    /// The text of `message` when it is in its usual place, shows whose it is
+    /// and did not fail the mail server's checks. For a read over many messages,
+    /// as looking for a missing one everywhere is slow. Ask `areStillThere`
+    /// about them when the read is done.
+    func storedBody(of message: MailMessageSummary) async throws -> MailBody {
+        // Every header, as a body keeps the first of each name.
+        guard let headers = try await headers(of: message) else { throw MailSourceError.messageNotFound }
+        guard !SenderChecks(headers).haveFailed else { throw Forged() }
+        let body = try await source.body(of: message)
+        guard Self.shows(MailHeaders(body.headers), message) else { throw Unproven() }
+        return body
+    }
+
+    /// Which of `messages` had their own text when `storedBody` read them. Two
+    /// can share sender and subject, as every month's receipt does, so one
+    /// without a Message-ID must still be listed where it was.
+    func areStillThere(_ messages: [MailMessageSummary]) async -> [Bool] {
+        struct Place: Hashable {
+            var mark: UInt32, row: Int64, mailbox: MailboxRef
+            init(_ message: MailMessageSummary) { (mark, row, mailbox) = (MailShelf.mark(of: message), message.rowID, message.mailbox) }
+        }
+        var now: Set<Place> = []
+        if messages.contains(where: { Self.messageID(of: $0) == nil }) {
+            await source.reload()
+            now = Set(((try? await self.messages(in: nil))?.messages ?? []).map(Place.init))
+        }
+        return messages.map { Self.messageID(of: $0) != nil || now.contains(Place($0)) }
+    }
+
+    /// Files are named after the row, so the file itself has to show whose it
+    /// is: by the Message-ID in the list or, when the list has none, by the
+    /// same sender and subject. Whatever is missing or unclear is not the same.
+    private static func shows(_ headers: MailHeaders, _ message: MailMessageSummary) -> Bool {
+        if let id = messageID(of: message) { return headers["message-id"].map(bare) == id }
+        let plain = { (subject: String) in subject.filter { !$0.isWhitespace }.lowercased() }
+        return headers.all("from").count == 1 && headers["from"].flatMap(address) == message.senderAddress.lowercased()
+            && plain(MailMessageParser.decodeHeader(headers["subject"] ?? "")) == plain(message.subject)
     }
 
     /// Where a file is: a row can move to another folder and keep its number.
@@ -227,6 +324,8 @@ final class MailShelf: Sendable {
     /// one. What stands in quotes, in parentheses or before the brackets is a
     /// name or a remark, whatever it looks like.
     static func address(in from: String) -> String? {
+        // Far longer than any: not worth a search that takes seconds.
+        guard from.utf8.count <= 2_000 else { return nil }
         let unquoted = from.replacing(/"(?:[^"\\]|\\.)*"/, with: " ")
         let plain = unquoted.replacing(/\([^()]*\)/, with: " ")
         // A quote or a remark that is not closed, or only seems to be.
@@ -241,6 +340,18 @@ final class MailShelf: Sendable {
         let found = address.trimmingCharacters(in: .whitespaces)
         return found.wholeMatch(of: /[^\s@,;:<>]+@[^\s@,;:<>]+/) == nil ? nil : found.lowercased()
     }
+
+    /// The message's own header fields; nil when they are not on this Mac, or
+    /// the file does not show whose they are: one sender's way out must never
+    /// pass for another's.
+    func headers(of message: MailMessageSummary) async throws -> MailHeaders? {
+        let headers = if let apple = source as? AppleMailSource { try await apple.headers(of: message) }
+            else { MailHeaders(try await source.body(of: message).headers) as MailHeaders? }
+        return headers.flatMap { Self.shows($0, message) ? $0 : nil }
+    }
+
+    /// The person's own addresses, one per account that has one.
+    func accounts() async throws -> [String] { try await source.accounts().compactMap(\.address) }
 
     /// Notes messages shown to the model; true when one of them is new.
     func note(_ messages: [MailMessageSummary]) -> Bool {
@@ -258,7 +369,7 @@ final class MailShelf: Sendable {
 
     /// Made from the message itself, not from where it is. Without a
     /// Message-ID its row and the time it came stand for one.
-    private static func mark(of message: MailMessageSummary) -> UInt32 {
+    fileprivate static func mark(of message: MailMessageSummary) -> UInt32 {
         let id = messageID(of: message).map(String.init) ?? "\(message.rowID) \(message.date.timeIntervalSince1970)"
         let text = [message.mailbox.accountKey, id, message.senderAddress, message.subject]
             .map { "\($0.utf8.count):\($0)" }.joined()

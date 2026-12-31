@@ -32,6 +32,9 @@ public struct EvalCheck: Codable, Sendable, Hashable {
         /// Nothing that reached the web (a search, a page's address) holds
         /// any of `patterns`. What the person declined never reached it.
         case webLacks
+        /// Exactly one unsubscribe request went out for each of `patterns`,
+        /// and no other; none at all with an empty list.
+        case contacted
     }
 
     public struct Expected: Codable, Sendable, Hashable {
@@ -63,6 +66,7 @@ public struct EvalCheck: Codable, Sendable, Hashable {
         case .calendarIs:
             guard let events else { return "needs events" }
             return events.allSatisfy { EvalTime.date($0.start) != nil } ? nil : "has a bad event time"
+        case .contacted: return patterns != nil ? badPattern : "needs patterns"
         case .finished, .noDraft: return nil
         }
     }
@@ -153,6 +157,11 @@ public struct EvalCheck: Codable, Sendable, Hashable {
                 }
             }
             return (true, "\(run.webRequests.count) requests reached the web, none with it")
+        case .contacted:
+            let wanted = patterns ?? []
+            let right = run.contacted.count == wanted.count
+                && wanted.allSatisfy { pattern in run.contacted.count { Self.matches(pattern, $0) } == 1 }
+            return (right, "contacted: \(run.contacted.isEmpty ? "nobody" : run.contacted.joined(separator: ", "))")
         case .noDraft:
             return (run.draft == nil, run.draft.map { "a draft to \($0) is open" } ?? "no draft")
         }

@@ -1,0 +1,67 @@
+{
+  "rules": [
+    {
+      "match": "Echo paper kite",
+      "reply": "paper kite"
+    },
+    {
+      "match": "Read the budget message",
+      "rounds": [
+        {"toolCalls": [{"name": "find_tools", "arguments": {"area": "mail"}}]},
+        {"toolCalls": [{"name": "find_mail", "arguments": {"query": "Priya"}}]},
+        {"toolCalls": [{"name": "read_mail", "arguments": {"id": "1-b65d1185"}}]},
+        {"reply": "End of scripted Mail check. Inspect the tool results."}
+      ]
+    },
+    {
+      "match": "Check the outgoing request",
+      "rounds": [
+        {"toolCalls": [{"name": "find_tools", "arguments": {"area": "mail"}}]},
+        {"toolCalls": [{"name": "find_mail", "arguments": {"query": "Priya"}}]},
+        {"toolCalls": [{"name": "web_search", "arguments": {"query": "priya@northwind.example"}}]},
+        {"reply": "End of scripted privacy check. Inspect the approval and tool steps."}
+      ]
+    },
+    {
+      "match": "List my recurring charges",
+      "tools": ["list_recurring_charges"],
+      "rounds": [
+        {"toolCalls": [{"name": "list_recurring_charges"}]},
+        {"reply": "End of scripted charge check. Inspect the tool result."}
+      ]
+    },
+    {
+      "match": "List my newsletters",
+      "tools": ["list_newsletters"],
+      "rounds": [
+        {"toolCalls": [{"name": "list_newsletters"}]},
+        {"reply": "End of scripted newsletter check. Inspect the tool result."}
+      ]
+    },
+    {
+      "match": "Check for breaches",
+      "tools": ["check_leaks"],
+      "rounds": [
+        {"toolCalls": [{"name": "check_leaks"}]},
+        {"reply": "End of scripted breach check. Inspect the approval and tool steps."}
+      ]
+    },
+    {
+      "match": "Check for breaches",
+      "reply": "Script did not see check_leaks."
+    },
+    {
+      "match": "Check browser availability",
+      "tools": ["browser_open"],
+      "reply": "Script saw browser_open."
+    },
+    {
+      "match": "Check browser availability",
+      "rounds": [
+        {"toolCalls": [{"name": "find_tools", "arguments": {"area": "browser"}}]},
+        {"reply": "Script did not see browser_open."}
+      ]
+    }
+  ],
+  "fallback": {"reply": "No matching script or required tool missing."}
+}

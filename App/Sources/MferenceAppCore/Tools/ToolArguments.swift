@@ -37,6 +37,10 @@ public enum ToolArguments {
         case .object(let object):
             if case .array(let required)? = schema["required"] {
                 for case .string(let key) in required where object[key] == nil || object[key] == ToolJSON.null {
+                    // A required key can carry an explicit null if its schema allows it.
+                    if object[key] == .null, case .object(let properties)? = schema["properties"],
+                       case .object(let childSchema)? = properties[key],
+                       problem(.null, schema: childSchema, path: qualified(key, in: path)) == nil { continue }
                     return "\"\(qualified(key, in: path))\" is required."
                 }
             }

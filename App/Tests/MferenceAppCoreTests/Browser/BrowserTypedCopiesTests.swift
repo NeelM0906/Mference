@@ -19,6 +19,17 @@ import WebKit
 
     private func reading(_ page: BrowserTestPage) async throws -> String { try await BrowserPageReader().read(page.webView).forModel }
 
+    /// Random marker IDs can contain a short test value such as "737".
+    private func withoutMarkers(_ text: String) -> String {
+        text.replacing(/(?m)^<<<(?:END )?WEB CONTENT [0-9a-f]{8}>>>$/, with: "")
+    }
+
+    @Test func onlyTheGeneratedMarkersAreRemoved() {
+        let fenced = "<<<WEB CONTENT 737abcde>>>\nCVC [hidden]\n<<<END WEB CONTENT 737abcde>>>"
+        #expect(!withoutMarkers(fenced).contains("737"))
+        #expect(withoutMarkers(fenced.replacing("[hidden]", with: "737")).contains("737"))
+    }
+
     // MARK: A list with a gap
 
     nonisolated static let years = (0..<6).map { String(Calendar.current.component(.year, from: .now) + $0) }
@@ -61,7 +72,7 @@ import WebKit
         var seen: Set<String> = []
         for chosen in [1, 3, 5] {
             // The markers of the fenced text are new each time.
-            seen.insert(try await reading(try await BrowserTestPage.showing(html(chosen))).replacing(/(?m)^<<<.*$/, with: ""))
+            seen.insert(withoutMarkers(try await reading(try await BrowserTestPage.showing(html(chosen)))))
         }
         #expect(seen.count == 1, "\(what): \(seen.sorted().joined(separator: "\n---\n"))")
     }
@@ -93,7 +104,7 @@ import WebKit
             let page = try await BrowserTestPage.showing("\(field)<p>Welcome back to the shop</p>")
             let tooLong = beginnings(value + String("999".prefix(extra)))
             try await type(tooLong + beginnings(value + String("999".prefix(extra)), from: value.count).dropLast().reversed(), in: "document.querySelector('input')", on: page)
-            #expect(!(try await reading(page)).contains(value), "\(extra) too many, field on the page")
+            #expect(!withoutMarkers(try await reading(page)).contains(value), "\(extra) too many, field on the page")
             try await page.asPage("document.querySelector('label').remove(); document.querySelector('p').textContent = '\(said)'; return 1")
             let text = try await reading(page)
             #expect(text.contains(said.replacingOccurrences(of: value, with: "[hidden]")), "\(extra) too many: \(text)")
