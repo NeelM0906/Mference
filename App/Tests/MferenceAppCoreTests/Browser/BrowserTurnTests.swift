@@ -203,15 +203,18 @@ import WebKit
         let (answer, errand) = try await opened()
         answer.agent.answerEnded(answer.chat)
         #expect(errand.phase == .finished && errand.phase.isPersonsPage)
-        try await answer.asPage("document.querySelector('h1').textContent = 'Signed in as Dana'; document.cookie = 'person=dana'")
+        // AppKit reports the press immediately. Let WebKit process that same
+        // press in the page round trip before the next answer starts.
         press(errand)
+        try await answer.asPage("document.querySelector('h1').textContent = 'Signed in as Dana'; document.cookie = 'person=dana'")
         for (tool, arguments) in [("browser_read", [:]), ("browser_scroll", ["direction": "down"]), ("browser_back", [:])] {
             #expect(await answer.run(tool, arguments).content == "refused: \(BrowserTools.nothingOpen)")
             #expect(await answer.session.run(toolCall(tool, arguments), context: ToolRunContext(conversation: answer.chat)).content == BrowserTools.nothingOpen)
         }
         let first = await answer.open("/next")
         #expect(first.content.contains("nothing was opened over it") && !first.content.contains("Dana") && errand.guardian.page?.path == "/page")
-        #expect(await answer.open("/next").content.contains("Soup"))
+        let next = await answer.open("/next")
+        #expect(next.content.contains("Soup"), "\(next.content)")
         // The same browser: what the person signed in to is still there.
         #expect(try await errand.webView.evaluateJavaScript("document.cookie") as? String == "person=dana")
     }
