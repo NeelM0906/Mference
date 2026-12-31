@@ -125,11 +125,12 @@ size of your request affect [what can run](docs/ENGINE.md#metal-prefill-and-memo
    one encrypted checkpoint of up to 8 GiB. Private chats are excluded.
    Turn the option off to clear the checkpoint.
 
-An interrupted download continues in **Settings › Models**. To set up a Mac
-without a network, use the offline installer, which carries Mezzo. See
-[installation and recovery](App/docs/OFFLINE_INSTALLER.md).
-Optional models need your approval in **Settings › Models** and use
-`~/llm-models/gguf/` by default.
+An interrupted download continues in **Settings › Models**.
+Optional models need your approval and use `~/llm-models/gguf/` by default.
+
+The separate [offline installer](App/docs/OFFLINE_INSTALLER.md) includes
+Mezzo and requires at least 16 GB of memory. On an 8 GB or 12 GB Mac,
+use the standard app and download Pico before going offline.
 
 ## For developers
 
