@@ -100,13 +100,14 @@ struct ChatGreetingView: View {
                 return "Check \(name) in Models. You can keep writing while you resolve the file problem."
             }
         }
-        if model == .gemma4_12b {
+        if model == .gemma4_12b || model == .k2Horizon_3_7b {
             switch state {
             case .loading:
                 return "\(name) is starting. You can keep writing."
             case .loadFailed:
                 return "\(name) couldn’t start. Close other apps to free memory and try again in Models."
             case .notInstalled, nil:
+                guard option != nil else { return "Check Models to see what’s available on this Mac. You can keep writing." }
                 return "Download \(name) in Models to start chatting. You can start writing now."
             default:
                 break

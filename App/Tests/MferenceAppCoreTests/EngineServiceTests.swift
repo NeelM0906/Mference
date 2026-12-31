@@ -309,23 +309,31 @@ import Testing
         }
     }
 
-    @MainActor @Test func firstDraftWaitsForGemmaToFinishInstalling() async throws {
+    @MainActor @Test(arguments: [UInt64(8), 12, 16, 32])
+    func firstDraftWaitsForTheOfferedModelToFinishInstalling(_ gib: UInt64) async throws {
+        let primary: AppModel = gib < 16 ? .k2Horizon_3_7b : .gemma4_12b
         let installed = Mutex(false)
         let journal = FakeEngineJournal()
         let backend = FakeEngineBackend(engine: .llamaCpp, journal: journal)
         let service = EngineService(discover: {
             guard installed.withLock({ $0 }) else { return .empty }
             return EngineCatalog(models: [
-                FakeEngineBackend.descriptor(id: AppModel.gemma4_12b.modelID, engine: .llamaCpp, product: .gemma4_12b),
+                FakeEngineBackend.descriptor(id: primary.modelID, engine: .llamaCpp,
+                                             product: EngineProductSlot(modelID: primary.modelID)),
             ])
         }, makeHost: { catalog, observer in
             EngineHost(catalog: catalog, backends: [backend], observer: observer)
-        }, physicalMemory: AppServices.fakePhysicalMemory)
+        }, physicalMemory: gib << 30)
         let store = try ConversationStore(container: AppModelContainer.inMemory())
         let chat = ChatViewModel(service: service, store: store)
         chat.start()
         defer { chat.stopObserving() }
-        await waitUntil("Gemma to be reported missing") { chat.needsFirstModel }
+        await waitUntil("initial model list") { !chat.isReadingFirstModelList }
+        #expect(chat.needsFirstModel)
+        #expect(chat.model == primary)
+        chat.newChat()
+        #expect(chat.model == primary)
+        #expect(chat.option(for: chat.model)?.isMemoryLimited == false)
         chat.draft = "Help me plan my week"
         #expect(!chat.canSend)
         chat.send()
@@ -337,7 +345,9 @@ import Testing
 
         installed.withLock { $0 = true }
         await service.refreshCatalog()
-        await waitUntil("Gemma to finish installing") { chat.option(for: .gemma4_12b)?.availability == .ready }
+        await waitUntil("first model to finish installing") { chat.option(for: primary)?.availability == .ready }
+        #expect(chat.model == primary)
+        #expect(chat.draft == "Help me plan my week")
         #expect(chat.canSend)
         #expect(chat.selectedID == nil, "installing a model never submits a draft")
         chat.send()

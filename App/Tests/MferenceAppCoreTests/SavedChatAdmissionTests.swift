@@ -86,6 +86,39 @@ import Testing
         #expect(saved.orderedMessages.last?.finish == finish)
     }
 
+    @Test(arguments: [UInt64(8), 12, 16])
+    func aRetiredChatKeepsItsAuthorAndPicksAnEligibleReplacement(_ gib: UInt64) async throws {
+        let primary: AppModel = gib < 16 ? .k2Horizon_3_7b : .gemma4_12b
+        let container = try AppModelContainer.inMemory()
+        let store = ConversationStore(container: container)
+        let saved = try store.createConversation(model: .quick)
+        try store.append(to: saved, role: .user, content: "Which day?")
+        let original = try store.append(to: saved, role: .assistant, content: "Friday", model: .quick)
+        let empty = AppServices.fakeEngine(installed: [], physicalMemory: gib << 30)
+        let chat = ChatViewModel(service: empty, store: store)
+        chat.start()
+        chat.select(saved.id)
+        try await ChatPipelineTests.waitUntil { !chat.isReadingFirstModelList }
+        #expect(chat.model == primary && chat.isModelUnavailable)
+        chat.stopObserving()
+        await empty.shutdown()
+
+        let reader = ConversationStore(context: ModelContext(container))
+        let reopened = try #require(try reader.conversation(id: saved.id))
+        #expect(reopened.model == primary)
+        #expect(reopened.orderedMessages.last?.id == original.id)
+        #expect(reopened.orderedMessages.last?.model == .quick)
+        let installed = AppServices.fakeEngine(installed: [primary], physicalMemory: gib << 30)
+        let next = ChatViewModel(service: installed, store: reader)
+        next.start()
+        defer { next.stopObserving() }
+        try await ChatPipelineTests.waitUntil { !next.isReadingFirstModelList }
+        next.select(reopened.id)
+        next.draft = "And next week?"
+        #expect(next.model == primary && next.canSend)
+        await installed.shutdown()
+    }
+
     @Test func aMemoryFloorIsNotReportedAsAnUninstall() async throws {
         let settings = AppSettings(store: InMemorySettingsStore())
         settings.lastChatModel = .swiftQwen4

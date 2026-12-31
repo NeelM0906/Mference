@@ -737,6 +737,45 @@ private final class SelectionStore71: DataStore {
         #expect(f.fault.count == 1)
     }
 
+    @Test func failedRetiredModelSaveKeepsTheAnswerUntilPicoIsSelected() async throws {
+        let f = try Fixture()
+        let saved = try f.store.createConversation(model: .quick)
+        try f.store.append(to: saved, role: .user, content: "Which day?")
+        let answer = try f.store.append(to: saved, role: .assistant, content: "Friday", model: .quick)
+        let originalID = answer.id
+        let engine = ScriptedEngineService(options: [
+            ModelOption(model: .k2Horizon_3_7b, availability: .ready)
+        ], replies: [.init(content: "Saturday")])
+        let chat = ChatViewModel(service: engine, store: f.store)
+        chat.start()
+        defer { chat.stopObserving() }
+        try await ChatPipelineTests.waitUntil { !chat.isReadingFirstModelList }
+        f.fault.arm(saved.persistentModelID)
+        chat.select(saved.id)
+        try #require(f.fault.count == 1)
+        chat.draft = "And next week?"
+        #expect(chat.model == .quick && saved.model == .quick)
+        #expect(try f.persisted(saved.id) == .quick)
+        #expect(chat.modelNote?.contains("Couldn’t save") == true)
+        #expect(!chat.canSend && !chat.canRequestReply)
+        chat.regenerate()
+        await chat.waitUntilIdle()
+        #expect(engine.requests.isEmpty)
+        #expect(saved.orderedMessages.last?.id == originalID)
+        #expect(chat.draft == "And next week?")
+
+        chat.selectModel(.k2Horizon_3_7b)
+        try #require(chat.canSend && chat.modelNote == nil)
+        #expect(try f.persisted(saved.id) == .k2Horizon_3_7b)
+        chat.send()
+        await chat.waitUntilIdle()
+        #expect(engine.requests.map(\.model) == [.k2Horizon_3_7b])
+        let reader = ConversationStore(context: ModelContext(f.store.container))
+        let rows = try #require(try reader.conversation(id: saved.id)).orderedMessages
+        #expect(rows.first { $0.id == originalID }?.model == .quick)
+        #expect(rows.last?.model == .k2Horizon_3_7b && rows.last?.content == "Saturday")
+    }
+
     @Test(arguments: [false, true])
     func failedPickerSavePreservesTheCurrentConversation(_ oversized: Bool) async throws {
         let f = try Fixture()
