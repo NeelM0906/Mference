@@ -203,7 +203,7 @@ def verify_app(app, release, pins, *, require_staple=True):
            for _, _, names in os.walk(app) for name in names):
         raise BuildError("The app contains embedded weights or another app archive. Rebuild the app bundle.")
     if json.loads((resources / "Gemma.json").read_bytes()) != pins:
-        raise BuildError("The app's Gemma pins do not match the engine. Rebuild the app.")
+        raise BuildError("The app's Mezzo pins do not match the engine. Rebuild the app.")
     for name in ("Gemma.txt", "LICENSE-APACHE"):
         if not (resources / "Licenses" / name).stat().st_size:
             raise BuildError(f"Missing or empty {name} in the app licenses")
@@ -441,7 +441,7 @@ def build(models, output, release):
     expected = size(app) + sum(pin["sizeBytes"] for pin in pins.values())
     if shutil.disk_usage(output.parent).free < 3 * expected + (1 << 30):
         raise BuildError("Need room for the staged payload, disk image and verification")
-    print("Checking the local Gemma model and image projector…", flush=True)
+    print("Checking the local Mezzo model and image projector…", flush=True)
     verify_models(models, pins)
     signer = "-"
     if release:

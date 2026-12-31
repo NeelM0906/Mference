@@ -164,9 +164,10 @@ They use fake services and need no model files. Running `Scripts/test.sh`
 alone tests the root package. The optional disk image fixture needs a Git
 checkout because the installer records the source revision.
 
-The checkout contains no weights. The Google link above identifies the
-base model. The [offline installer](App/docs/OFFLINE_INSTALLER.md)
-requires Mference R4 and its matching projector from an existing verified
+The checkout contains no weights. Mezzo is based on
+[Google’s Gemma 4 12B IT](https://huggingface.co/google/gemma-4-12B-it).
+The [offline installer](App/docs/OFFLINE_INSTALLER.md) requires Mezzo and
+its matching image encoder from an existing verified
 installation or [Hugging Face](https://huggingface.co/LordNeel/Mference-Mezzo-12B-GGUF).
 
 - [Engine API](docs/ENGINE.md)
