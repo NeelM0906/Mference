@@ -5,7 +5,7 @@ import MferenceEngine
 /// same pins. The offline installer carries the same two R4 files.
 extension DownloadSource {
     private static func gemmaR4(_ file: ProductWeights.File) -> DownloadSource {
-        DownloadSource(model: .gemma4_12b, repository: "LordNeel/gemma4-12b-mference-v2-r4-GGUF",
+        DownloadSource(model: .gemma4_12b, repository: "LordNeel/Mference-Mezzo-12B-GGUF",
                        revision: "713e28af1d89f7c1554ec48d92773c3fd0e3acc5",
                        fileName: file.fileName, sizeBytes: file.sizeBytes, sha256: file.sha256,
                        licence: "Apache 2.0")
@@ -37,7 +37,7 @@ extension DownloadSource {
 
     public static let k2Horizon_3_7b: DownloadSource = {
         let file = ProductWeights.k2HorizonPareto
-        return DownloadSource(model: .k2Horizon_3_7b, repository: "LordNeel/K2-Horizon-3.7B-Pareto-GGUF",
+        return DownloadSource(model: .k2Horizon_3_7b, repository: "LordNeel/Mference-Pico-3.7B-GGUF",
                               revision: "c0804d59f182da8698079c08ea2ae0c8adbb94ff",
                               fileName: file.fileName, sizeBytes: file.sizeBytes,
                               sha256: file.sha256, licence: "Apache 2.0")
@@ -45,7 +45,7 @@ extension DownloadSource {
 
     public static let museGlimmer30B: DownloadSource = {
         let file = ProductWeights.museGlimmerExactQAD
-        return DownloadSource(model: .museGlimmer30B, repository: "LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF",
+        return DownloadSource(model: .museGlimmer30B, repository: "LordNeel/Mference-Alto-30B-GGUF",
                               revision: "e1acb714c8a8d504c0c7b0c8d11457086208e3d2",
                               fileName: file.fileName, sizeBytes: file.sizeBytes,
                               sha256: file.sha256, licence: "Apache 2.0")

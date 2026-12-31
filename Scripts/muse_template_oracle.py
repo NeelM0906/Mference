@@ -10,7 +10,7 @@ the GGUF's header. No model or tokenizer is downloaded or loaded.
 `transformers` and `jinja2` packages.
 
 The template is the `tokenizer.chat_template` metadata of
-`LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF` (revision
+`LordNeel/Mference-Alto-30B-GGUF` (revision
 e1acb714c8a8d504c0c7b0c8d11457086208e3d2),
 `Muse-Glimmer-1.5-30B-Exact-QAD-2.5bpw.gguf`. The excerpt leaves out whole
 branches (`CUT`), comments and blank lines, and makes the one `elif` that

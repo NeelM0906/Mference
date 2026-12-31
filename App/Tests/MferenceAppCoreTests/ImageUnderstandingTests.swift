@@ -184,7 +184,7 @@ import UniformTypeIdentifiers
         let seeing = try Self.chat(options: [ModelOption(model: .gemma4_12b, availability: .ready, seesImages: true)],
                                    offering: seeingOffering)
         await waitUntil { seeing.seesImages }
-        #expect(seeing.imageCaption == "Gemma 4 12B can see images")
+        #expect(seeing.imageCaption == "Mezzo 12B can see images")
         seeing.attach([sign])
         #expect(seeing.imageUnderstandingOffer == nil)
         #expect(!seeingOffering.hasOffered)

@@ -81,10 +81,10 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
     /// Picker name ("Quick"), mockup 02b.
     public var name: String {
         switch self {
-        case .gemma4_12b: "Gemma 4"
+        case .gemma4_12b: "Mezzo"
         case .swiftQwen4: "Swift-Qwen4"
         case .k2Horizon_3_7b: "Pico"
-        case .museGlimmer30B: "Muse"
+        case .museGlimmer30B: "Alto"
         case .quick: "Quick"
         case .deep: "Deep"
         case .bonsai27b: "Bonsai 2.5"
@@ -101,10 +101,10 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
     /// Short name on the composer button and under answers ("Quick 4B").
     public var shortName: String {
         switch self {
-        case .gemma4_12b: "Gemma 4 12B"
+        case .gemma4_12b: "\(name) 12B"
         case .swiftQwen4: "Swift-Qwen4 35B"
-        case .k2Horizon_3_7b: "Pico 3.7B"
-        case .museGlimmer30B: "Muse 30B"
+        case .k2Horizon_3_7b: "\(name) 3.7B"
+        case .museGlimmer30B: "\(name) 30B"
         case .quick: "Quick 4B"
         case .deep: "Deep 27B"
         case .bonsai27b: "Bonsai 27B"
@@ -118,10 +118,10 @@ public enum AppModel: String, Sendable, Hashable, Codable, CaseIterable, Identif
         }
     }
 
-    /// The detail after the name in the picker ("12B · Mference R4").
+    /// The detail after the name in the picker ("Gemma 4 12B").
     public var detail: String {
         switch self {
-        case .gemma4_12b: "12B · Mference R4"
+        case .gemma4_12b: "Gemma 4 12B"
         case .swiftQwen4: "35B-A3B · IQ2_S"
         case .k2Horizon_3_7b: "K2-Horizon 3.7B"
         case .museGlimmer30B: "Muse Glimmer 1.5 30B"

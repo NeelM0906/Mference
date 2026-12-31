@@ -56,7 +56,7 @@ struct Manifest: Codable, Sendable, Equatable {
             throw InstallationError("The installer manifest is invalid. Download a fresh copy.")
         }
         guard physicalMemory >= (minimumMemoryGiB << 30) else {
-            throw InstallationError("This Mac has \(physicalMemory >> 30) GB of memory. Gemma 4 12B needs at least \(minimumMemoryGiB) GB to leave room for macOS and your other apps.")
+            throw InstallationError("This Mac has \(physicalMemory >> 30) GB of memory. Mezzo 12B needs at least \(minimumMemoryGiB) GB to leave room for macOS and your other apps.")
         }
     }
 }
@@ -346,7 +346,7 @@ struct Installer: Sendable {
             let pins = url.appending(path: "Contents/Resources/Gemma.json")
             guard let expected = try? JSONDecoder().decode([String: Pin].self, from: FileVersion.data(pins)),
                   expected == ["model": manifest.model, "vision": manifest.vision] else {
-                throw InstallationError("The app and Gemma files do not match. Open a fresh installer.")
+                throw InstallationError("The app and Mezzo files do not match. Open a fresh installer.")
             }
         }
         var args = ["--verify", "--deep", "--strict"]

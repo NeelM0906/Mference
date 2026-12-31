@@ -55,12 +55,26 @@ import Testing
         await secondary.shutdown()
     }
 
+    @Test func mezzoKeepsItsIdentityAndDownloadsBothFilesFromOneRevision() throws {
+        let mezzo = AppModel.gemma4_12b
+        #expect(mezzo.rawValue == "gemma4_12b" && mezzo.modelID == selected[0])
+        #expect(mezzo.name == "Mezzo" && mezzo.shortName == "Mezzo 12B" && mezzo.detail == "Gemma 4 12B")
+        let model = try #require(DownloadSource.product[mezzo])
+        let vision = try #require(DownloadSource.imageUnderstanding[mezzo])
+        #expect(model.localFileName != vision.localFileName)
+        for source in [model, vision] {
+            #expect(source.repository == "LordNeel/Mference-Mezzo-12B-GGUF")
+            #expect(source.revision == "713e28af1d89f7c1554ec48d92773c3fd0e3acc5")
+            #expect(source.url.lastPathComponent == source.localFileName)
+        }
+    }
+
     @Test func picoKeepsItsIdentityAndCreditsK2Horizon() async throws {
         let pico = AppModel.k2Horizon_3_7b
         #expect(pico.name == "Pico" && pico.shortName == "Pico 3.7B" && pico.detail == "K2-Horizon 3.7B")
         #expect(pico.rawValue == "k2Horizon_3_7b" && pico.modelID == selected[3])
         let source = try #require(DownloadSource.product[pico])
-        #expect(source.repository == "LordNeel/K2-Horizon-3.7B-Pareto-GGUF")
+        #expect(source.repository == "LordNeel/Mference-Pico-3.7B-GGUF")
         #expect(source.fileName == "K2-Horizon-3.7B-Pareto-Q5_K_M.gguf" && source.licence == "Apache 2.0")
         let row = ModelLibraryRow(model: pico, state: .installed, sizeBytes: 1, isDefault: false, fit: .fits)
         #expect(row.title == "Pico · 3.7B")

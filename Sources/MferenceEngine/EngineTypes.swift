@@ -61,11 +61,11 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
 
     public var displayName: String {
         switch self {
-        case .gemma4_12b: "Gemma 4 12B · Mference R4"
+        case .gemma4_12b: "Mezzo 12B"
         case .swiftQwen4: "Swift-Qwen4 35B-A3B"
         case .minicpm5_15b: "MiniCPM5 15B-A2.5B"
-        case .k2Horizon_3_7b: "K2-Horizon 3.7B · Pareto"
-        case .museGlimmer30B: "Muse-Glimmer 1.5 30B · Exact-QAD 2.5bpw"
+        case .k2Horizon_3_7b: "Pico 3.7B"
+        case .museGlimmer30B: "Alto 30B"
         }
     }
 

@@ -34,8 +34,9 @@
 
 ## What it does
 
-- **Start with Gemma 4 12B.** Mference offers its download on first run:
-  Mference R4 and its image encoder. The [other models](#models) are optional.
+- **Start with Mezzo 12B.** On Macs with at least 16 GB, Mference offers
+  Mezzo and its image encoder on first run. On smaller supported Macs,
+  it offers [Pico](#models).
 - **Check an answer against your sources.** Open **File › Ask About Sources…**
   to compare meeting notes with a price table, inspect citations, verify a
   column total and edit an unsent draft. [Try it with local files](docs/SELECTED_SOURCES.md).
@@ -98,35 +99,34 @@ local services also need storage and memory.
 
 | Model | Use | Format | Download | Mac memory |
 | --- | --- | --- | --- | --- |
-| [Pico · 3.7B](https://huggingface.co/LordNeel/K2-Horizon-3.7B-Pareto-GGUF) · K2-Horizon | For everyday tasks on smaller Macs | Pareto Q5_K_M | 3.64 GB | 8 GB or more |
-| [Gemma 4 12B](https://huggingface.co/google/gemma-4-12B-it) · Mference R4 | Default for chat, mail, search, files and images | Q4_K_M with F16 image encoder | 7.50 GB, two files | 16 GB or more |
+| [Pico · 3.7B](https://huggingface.co/LordNeel/Mference-Pico-3.7B-GGUF) · K2-Horizon | For everyday tasks on smaller Macs | Pareto Q5_K_M | 3.64 GB | 8 GB or more |
+| [Mezzo · 12B](https://huggingface.co/LordNeel/Mference-Mezzo-12B-GGUF) · Gemma 4 | Default for chat, mail, search, files and images | Q4_K_M with F16 image encoder | 7.50 GB, two files | 16 GB or more |
 | [MiniCPM5 15B-A2.5B](https://huggingface.co/bartowski/MiniCPM5-15B-A2.5B-GGUF) | Optional text model | Q4_K_M | 9.78 GB | 16 GB or more |
 | [Swift-Qwen4 35B-A3B](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF) | Optional text model for larger Macs | IQ2_S, two files | 25.54 GB | 32 GB or more |
-| [Alto · 30B](https://huggingface.co/LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF) · Muse-Glimmer 1.5 | For coding and complex tasks | Exact-QAD 2.5bpw | 8.93 GB | 32 GB or more |
+| [Alto · 30B](https://huggingface.co/LordNeel/Mference-Alto-30B-GGUF) · Muse-Glimmer 1.5 | For coding and complex tasks | Exact-QAD 2.5bpw | 8.93 GB | 32 GB or more |
 
-The 0.5.0 download supports Gemma, MiniCPM5 and Swift-Qwen4.
+The 0.5.0 download calls Mezzo **Gemma 4** and also offers MiniCPM5 and Swift-Qwen4.
 [Building from main](https://mference.app/#developers/build) adds Pico and Alto.
-Look for **Muse** in the app to select Alto.
 Available memory and the size of your request also affect [what can run](docs/ENGINE.md#metal-prefill-and-memory-checks).
-Earlier chats retain their original model labels. Choosing a replacement
-keeps those messages intact. Existing model files stay on disk.
+The new names preserve saved chats, model choices and existing downloads.
 
 ## Get started
 
 1. Open the disk image and drag Mference to Applications.
-2. Open Mference and choose **Download Gemma…** (7.5 GB, once). You can look
-   around while it downloads. Then ask a question. You need no account.
+2. Open Mference and choose **Download Mezzo…** (**Download Gemma…**
+   in 0.5.0) or **Download Pico…** on smaller Macs. You can look around
+   while it downloads. You need no account.
 3. To try a file, choose a folder in Find, let it index, then turn on Files
    in a chat. Ask for the source and check it before relying on a date or
    amount. Web search, Mail, Calendar and speech are optional. Connected
    services may sync data and some features need their own setup.
-4. To return to a long document in Gemma or MiniCPM5, you can enable
+4. To return to a long document in Mezzo or MiniCPM5, you can enable
    **Settings › Chat › Reuse the last long chat after restart**. This saves
    one encrypted checkpoint of up to 8 GiB. Private chats are excluded.
    Turn the option off to clear the checkpoint.
 
 An interrupted download continues in **Settings › Models**. To set up a Mac
-without a network, use the offline installer, which carries Gemma. See
+without a network, use the offline installer, which carries Mezzo. See
 [installation and recovery](App/docs/OFFLINE_INSTALLER.md).
 Optional models need your approval in **Settings › Models** and use
 `~/llm-models/gguf/` by default.
@@ -167,7 +167,7 @@ checkout because the installer records the source revision.
 The checkout contains no weights. The Google link above identifies the
 base model. The [offline installer](App/docs/OFFLINE_INSTALLER.md)
 requires Mference R4 and its matching projector from an existing verified
-installation or [Hugging Face](https://huggingface.co/LordNeel/gemma4-12b-mference-v2-r4-GGUF).
+installation or [Hugging Face](https://huggingface.co/LordNeel/Mference-Mezzo-12B-GGUF).
 
 - [Engine API](docs/ENGINE.md)
 - [Local OpenAI-compatible server](docs/OPENAI_SERVER.md) and

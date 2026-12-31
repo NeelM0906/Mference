@@ -19,11 +19,11 @@ import Testing
         #expect(muse.modelID == "muse-glimmer-1.5-30b-exact-qad-2.5bpw")
         #expect(EngineProductSlot(modelID: muse.modelID) == .museGlimmer30B)
         #expect(AppModel.engineModels.last == muse && EngineProductSlot.allCases.last == .museGlimmer30B)
-        #expect(muse.name == "Muse" && muse.shortName == "Muse 30B" && muse.detail == "Muse Glimmer 1.5 30B")
+        #expect(muse.name == "Alto" && muse.shortName == "Alto 30B" && muse.detail == "Muse Glimmer 1.5 30B")
         #expect(muse.group == .alsoOnThisMac && !muse.isPreview && !muse.supportsImageUnderstanding)
         // The file's variant belongs in Details, not in everyday text.
         let row = ModelLibraryRow(model: muse, state: .installed, sizeBytes: 1, isDefault: false, fit: .fits)
-        #expect(row.title == "Muse · 30B")
+        #expect(row.title == "Alto · 30B")
         for text in [muse.name, muse.shortName, muse.detail, muse.summary, muse.purpose, row.title] {
             #expect(!text.contains("QAD") && !text.contains("bpw"))
         }
@@ -32,7 +32,7 @@ import Testing
         #expect(AppSettings(store: InMemorySettingsStore(["defaultModel": "museGlimmer30B"])).defaultModel == muse)
         // Mail and calendar results name the model that wrote them.
         let (engine, _) = EngineServiceTests.service(installed: [muse])
-        #expect(try await AppleModelService.live(engine: engine).activeModel().get().label == "Muse 30B")
+        #expect(try await AppleModelService.live(engine: engine).activeModel().get().label == "Alto 30B")
         await engine.shutdown()
     }
 
@@ -42,7 +42,7 @@ import Testing
         #expect(source.totalBytes == 8_932_520_992 && source.parts.isEmpty)
         #expect(source.sha256 == "75661a83ca8b5f466451957d69255d402f60f49ba0eec6c62f29532e22808b38")
         #expect(source.licence == "Apache 2.0")
-        #expect(source.url.absoluteString == "https://huggingface.co/LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF/resolve/"
+        #expect(source.url.absoluteString == "https://huggingface.co/LordNeel/Mference-Alto-30B-GGUF/resolve/"
             + "e1acb714c8a8d504c0c7b0c8d11457086208e3d2/Muse-Glimmer-1.5-30B-Exact-QAD-2.5bpw.gguf")
         #expect(DownloadSource.imageUnderstanding[.museGlimmer30B] == nil)
     }
@@ -146,7 +146,7 @@ import Testing
             let library = ModelLibrary(engine: engine, downloads: downloads,
                                        settings: AppSettings(store: InMemorySettingsStore()),
                                        memoryFit: fit, chipName: nil)
-            await #expect(throws: ModelImportError.notOfferedHere(model: "Muse", reason: Self.floorReason)) {
+            await #expect(throws: ModelImportError.notOfferedHere(model: "Alto", reason: Self.floorReason)) {
                 try await library.importModelFile(at: original)
             }
             #expect(ModelsImportTests.visibleFiles(destination).isEmpty)

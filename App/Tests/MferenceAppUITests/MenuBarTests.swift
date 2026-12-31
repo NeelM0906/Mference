@@ -21,7 +21,7 @@ import Testing
 
     @Test func loadedShowsModelMemoryAndIdleUnload() {
         let summary = Self.summary(EngineServiceStatus(phase: .ready, residentModel: .gemma4_12b))
-        #expect(summary.headline == "Gemma 4 12B · Loaded")
+        #expect(summary.headline == "Mezzo 12B · Loaded")
         #expect(summary.details == ["Idle", "About 10.0 GB in memory · unloads after 10 min idle"])
         #expect(summary.unloadDisabledReason == nil)
         #expect(summary.switchDisabledReason == nil)
@@ -53,7 +53,7 @@ import Testing
         #expect(empty.unloadDisabledReason == "No model in memory")
         #expect(empty.switchDisabledReason == nil)
         let unloading = Self.summary(EngineServiceStatus(phase: .unloading, targetModel: .gemma4_12b))
-        #expect(unloading.headline == "Unloading Gemma 4 12B")
+        #expect(unloading.headline == "Unloading Mezzo 12B")
         #expect(unloading.unloadDisabledReason == "Unloading now")
     }
 
@@ -100,7 +100,7 @@ import Testing
         let task = Task { await model.run() }
         defer { task.cancel() }
         try await waitUntil { model.options.count == AppModel.engineModels.count }
-        #expect(model.summary(entries: [], idleUnloadMinutes: 10).headline == "Gemma 4 12B · Loaded")
+        #expect(model.summary(entries: [], idleUnloadMinutes: 10).headline == "Mezzo 12B · Loaded")
         #expect(engine.requests.isEmpty)
 
         engine.setStatus(EngineServiceStatus(phase: .loading, targetModel: .minicpm5_15b))

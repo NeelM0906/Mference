@@ -37,10 +37,10 @@ under the MIT license; its copyright notice is preserved in
 ## Model weights
 
 The source repository excludes model weights. The offline Mac installer supplies
-Mference's modified [Gemma 4 12B IT](https://huggingface.co/google/gemma-4-12B-it)
-and its image encoder. Google DeepMind released the base checkpoint under the
-[Apache License 2.0](LICENSE-APACHE). Mference contributors applied reinforcement
-learning and supervised replay to obtain revision R4. See the accompanying
+[Mezzo 12B](https://huggingface.co/LordNeel/Mference-Mezzo-12B-GGUF)
+and its image encoder. Mezzo is a modified version of Google DeepMind’s
+[Gemma 4 12B IT](https://huggingface.co/google/gemma-4-12B-it), released under
+the [Apache License 2.0](LICENSE-APACHE). See the accompanying
 `Gemma.txt` for the modification notice.
 
 - `gemma4-12b-mference-v2-r4-Q4_K_M.gguf` (7,381,377,792 bytes)
@@ -74,11 +74,18 @@ MiniCPM5 15B uses one file:
   `7fb38b9e63b56bf2bf9558a961bccca65fc2d2b6` of `openbmb/MiniCPM5-15B-A2.5B`,
   unchanged.
 
-Muse Glimmer 1.5 30B uses one file:
+[Pico 3.7B](https://huggingface.co/LordNeel/Mference-Pico-3.7B-GGUF) is a
+modified version of [IFM K2-Horizon 3.7B](https://huggingface.co/IFM/K2-Horizon-3.7B)
+under the [Apache License 2.0](LICENSE-APACHE). The app downloads
+`K2-Horizon-3.7B-Pareto-Q5_K_M.gguf` from revision
+`c0804d59f182da8698079c08ea2ae0c8adbb94ff`, 3,643,791,776 bytes, SHA-256
+`460f86b87e23f4f2edc2e8d0a8ab757b4c994f4b2f314d29b3ae0db6e6a8854a`.
+
+Alto 30B uses one file:
 
 - `Muse-Glimmer-1.5-30B-Exact-QAD-2.5bpw.gguf` from revision
   `e1acb714c8a8d504c0c7b0c8d11457086208e3d2` of
-  [`LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF`](https://huggingface.co/LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF),
+  [`LordNeel/Mference-Alto-30B-GGUF`](https://huggingface.co/LordNeel/Mference-Alto-30B-GGUF),
   8,932,520,992 bytes, SHA-256
   `75661a83ca8b5f466451957d69255d402f60f49ba0eec6c62f29532e22808b38`. It is a
   modified copy, an Exact-QAD 2.5 bpw quantization, of Meta's
@@ -136,7 +143,7 @@ Mference.
 the chat template stored in the `tokenizer.chat_template` metadata of
 `Muse-Glimmer-1.5-30B-Exact-QAD-2.5bpw.gguf`, revision
 `e1acb714c8a8d504c0c7b0c8d11457086208e3d2` of
-[`LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF`](https://huggingface.co/LordNeel/Muse-Glimmer-1.5-30B-Exact-QAD-GGUF).
+[`LordNeel/Mference-Alto-30B-GGUF`](https://huggingface.co/LordNeel/Mference-Alto-30B-GGUF).
 The GGUF's `general.license` is `apache-2.0`
 ([LICENSE-APACHE](LICENSE-APACHE)). The full template, SHA-256
 `ea996e9c9830d740c1527fbd51a3dd88ef2633bbfce9a6e969b2d617af5f5be3`, is

@@ -43,14 +43,14 @@ public struct ModelLibraryRow: Sendable, Hashable, Identifiable {
 
     public var id: String { model.modelID }
 
-    /// "Gemma 4 · 12B · Mference R4".
+    /// "Mezzo · 12B".
     public var title: String {
         switch model {
-        case .gemma4_12b: "Gemma 4 · 12B · Mference R4"
+        case .gemma4_12b: "\(model.name) · 12B"
         case .swiftQwen4: "Swift-Qwen4 · 35B-A3B"
         case .minicpm5_15b: "MiniCPM5 · 15B-A2.5B"
-        case .k2Horizon_3_7b: "Pico · 3.7B"
-        case .museGlimmer30B: "Muse · 30B"
+        case .k2Horizon_3_7b: "\(model.name) · 3.7B"
+        case .museGlimmer30B: "\(model.name) · 30B"
         default: model.name
         }
     }
@@ -261,7 +261,7 @@ public final class ModelLibrary {
             if isInstalled, engineStatus.lastLoadFailureModel == model, option?.availability == .ready {
                 row.loadFailure = engineStatus.lastLoadFailure
                 if model == .gemma4_12b, let disconnectedGemma, option?.location == disconnectedGemma {
-                    row.loadFailure = "Gemma’s files are unavailable. Reconnect the drive or restore Gemma, then retry."
+                    row.loadFailure = "\(model.name)’s files are unavailable. Reconnect the drive or restore \(model.name), then retry."
                 }
             } else if model == .gemma4_12b {
                 disconnectedGemma = nil

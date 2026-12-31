@@ -103,11 +103,11 @@ struct ChatGreetingView: View {
         if model == .gemma4_12b {
             switch state {
             case .loading:
-                return "Gemma is starting. You can keep writing."
+                return "\(name) is starting. You can keep writing."
             case .loadFailed:
-                return "Gemma couldn’t start. Close other apps to free memory and try again in Models."
+                return "\(name) couldn’t start. Close other apps to free memory and try again in Models."
             case .notInstalled, nil:
-                return "Mference needs its model, Gemma, to answer. Download it in Models. You can start writing now."
+                return "Download \(name) in Models to start chatting. You can start writing now."
             default:
                 break
             }

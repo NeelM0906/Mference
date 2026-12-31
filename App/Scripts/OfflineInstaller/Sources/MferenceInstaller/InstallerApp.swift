@@ -160,7 +160,7 @@ private struct InstallView: View {
             }
             if let plan = controller.plan {
                 if controller.complete {
-                    Text("You can now chat offline with Gemma 4 12B. Eject the disk image after this installer closes.")
+                    Text("You can now chat offline with Mezzo 12B. Eject the disk image after this installer closes.")
                 } else if let step = controller.step {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(controller.cancelling ? "Cancelling…" : label(for: step))
@@ -173,7 +173,7 @@ private struct InstallView: View {
                 } else {
                     let bytes = plan.manifest.model.sizeBytes + plan.manifest.vision.sizeBytes
                     let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
-                    Text("Includes Gemma 4 12B and image support (\(size)). Setup runs offline and keeps your chats and other models.")
+                    Text("Includes Mezzo 12B and image support (\(size)). Setup runs offline and keeps your chats and other models.")
                     VStack(alignment: .leading, spacing: 5) {
                         LabeledContent("App", value: (plan.app.path as NSString).abbreviatingWithTildeInPath)
                         LabeledContent("Models", value: (plan.models.path as NSString).abbreviatingWithTildeInPath)
@@ -229,7 +229,7 @@ private struct InstallView: View {
     private func label(for step: Step) -> String {
         switch step {
         case .preparing: "Checking the app and available space…"
-        case .copying: "Copying Gemma to your Mac…"
+        case .copying: "Copying Mezzo to your Mac…"
         case .verifying: "Checking the installed files…"
         case .activating: "Finishing installation…"
         }

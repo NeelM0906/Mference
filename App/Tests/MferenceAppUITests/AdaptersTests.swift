@@ -28,7 +28,7 @@ func eventually(_ condition: () -> Bool) async -> Bool {
         let model = LiveModelLibraryModel(library: library, settings: services.settings,
                                           downloads: services.downloads, freeDisk: { 500_000_000_000 })
         let quick = try #require(model.entries.first { $0.id == AppModel.gemma4_12b.modelID })
-        #expect(quick.title == "Gemma 4 · 12B")
+        #expect(quick.title == "Mezzo · 12B" && quick.formatDetail == "Google Gemma 4 12B · Q4_K_M")
         #expect(quick.state == .ready)
         #expect(quick.isRecommended)
         #expect(quick.engineName == "llama.cpp")
@@ -44,7 +44,7 @@ func eventually(_ condition: () -> Bool) async -> Bool {
         let pico = try #require(model.entries.first { $0.id == AppModel.k2Horizon_3_7b.modelID })
         #expect(pico.title == "Pico · 3.7B" && pico.formatDetail == "IFM K2-Horizon 3.7B · Q5_K_M")
         let muse = try #require(model.entries.first { $0.id == AppModel.museGlimmer30B.modelID })
-        #expect(muse.title == "Muse · 30B" && muse.formatDetail == "Meta Muse Glimmer 1.5 30B · Exact-QAD 2.5 bpw")
+        #expect(muse.title == "Alto · 30B" && muse.formatDetail == "Meta Muse Glimmer 1.5 30B · 2.5 bpw")
         #expect(muse.fit == .offerWithApproval && !muse.isRecommended && muse.licence == "Apache 2.0")
         #expect(muse.sizeBytes == Int64(DownloadSource.museGlimmer30B.totalBytes) && muse.imageUnderstanding == nil)
         #expect(model.machine.chipName == "Apple M1 Max")
