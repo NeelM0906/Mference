@@ -870,7 +870,11 @@ public final class ChatViewModel {
     /// user preference. Without an install keep the draft for recovery.
     private func fallBackForNewChat(from missing: AppModel) {
         let candidates = [defaultModel()] + AppModel.engineModels
-        let fallback = candidates.first { $0.isCurrent && $0 != missing && isUsable($0) } ?? .gemma4_12b
+        // Before the first install, show the same download as onboarding.
+        // If every model is blocked, show the lowest memory requirement.
+        let fallback = candidates.first { $0.isCurrent && $0 != missing && isUsable($0) }
+            ?? AppModel.engineModels.first { option(for: $0)?.isMemoryLimited == false }
+            ?? (option(for: .k2Horizon_3_7b)?.isMemoryLimited == true ? .k2Horizon_3_7b : .gemma4_12b)
         model = fallback
         if validateReview == nil { filesEnabled = newChatFilesEnabled }
         if missing != fallback, missing == newChatDefaults?.lastChatModel {

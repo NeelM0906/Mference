@@ -255,7 +255,7 @@ public struct ModelLibraryView: View {
                 VStack(alignment: .leading, spacing: MFSpacing.xs) {
                     let loaded = catalogEntries.first { $0.state == .loaded }
                     Text(supported ? (loaded.map { "\($0.productName) is loaded" } ?? "No model loaded")
-                         : "Chat needs at least 16 GB of memory")
+                         : "Chat needs at least 8 GB of memory")
                         .font(MFFont.headline).foregroundStyle(MFColor.ink)
                     Text(!supported ? "You can read saved chats on this Mac. Adding a model file won’t enable new replies."
                          : downloadsAllowed ? "One model runs at a time. Switching unloads the current model."

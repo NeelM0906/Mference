@@ -100,7 +100,7 @@ struct ChatGreetingView: View {
                 return "Check \(name) in Models. You can keep writing while you resolve the file problem."
             }
         }
-        if model == .gemma4_12b {
+        if model == .gemma4_12b || model == .k2Horizon_3_7b {
             switch state {
             case .loading:
                 return "\(name) is starting. You can keep writing."

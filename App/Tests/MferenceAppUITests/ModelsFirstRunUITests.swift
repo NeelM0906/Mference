@@ -89,6 +89,8 @@ import Testing
 
     @Test func firstChatShowsTheDownloadAndRecoveryOptions() async throws {
         let progress = TransferProgress(completedBytes: 1, totalBytes: 4)
+        #expect(ChatGreetingView.setupText(for: .k2Horizon_3_7b, state: .notInstalled).contains("Download Pico in Models"))
+        #expect(ChatGreetingView.setupText(for: .k2Horizon_3_7b, state: .downloading(progress)).contains("Downloading Pico"))
         #expect(ChatGreetingView.setupText(for: .minicpm5_15b, state: .downloading(progress)).contains("25%"))
         #expect(ChatGreetingView.setupText(for: .minicpm5_15b, state: .paused(progress)).contains("Resume"))
         #expect(ChatGreetingView.setupText(for: .minicpm5_15b, state: .downloadFailed("Network")).contains("Retry"))
@@ -121,6 +123,18 @@ import Testing
         #expect(chat.model == .gemma4_12b)
         #expect(ChatGreetingView.setupText(for: .gemma4_12b, state: .notInstalled).contains("Download Mezzo in Models"))
         #expect(library.downloads.isEmpty && service.requests.isEmpty)
+    }
+
+    @Test func aMacBelowTheMinimumSeesTheLowestMemoryRequirement() async throws {
+        let service = AppServices.fakeEngine(installed: [], physicalMemory: 4 << 30)
+        let chat = ChatViewModel(service: service,
+                                 store: ConversationStore(container: try AppModelContainer.inMemory()))
+        chat.start()
+        defer { chat.stopObserving() }
+        await waitUntil { !chat.isReadingFirstModelList }
+        let text = ChatGreetingView.setupText(for: chat.model, state: .notInstalled, option: chat.option(for: chat.model))
+        #expect(chat.needsFirstModel && text.contains("8 GB") && !text.contains("Download"))
+        await service.shutdown()
     }
 
     @Test func firstChatPreservesMemoryAndLocalRepairAdvice() {
