@@ -97,3 +97,14 @@ so never run a server alongside it. App-specific rules (including
 that app work never loads a real model) are in [CLAUDE.md](CLAUDE.md).
 Runtime controls and their defaults are in
 [Runtime controls](docs/RUNTIME_CONTROLS.md).
+
+## Offstage CI
+
+For Mac UI PRs, check the Offstage result and replay for the current commit.
+Use the [Mac harness flows](App/docs/UI_HARNESS.md#offstage-ci). If automatic
+selection missed the change on a same-repository PR, request a focused check with a new
+`/offstage` PR comment describing the action and visible outcome. Report the
+flow and verdict alongside the regular CI checks. Neutral, missing, stale and
+inconclusive results leave that behavior unverified. Reproduce it locally
+with the same fixture and report any gap. Never use a scripted reply as
+evidence of model quality.

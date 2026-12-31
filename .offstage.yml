@@ -1,0 +1,52 @@
+# Managed reviews read this file from the PR base. The other Xcode project
+# in this repository builds the iPhone app.
+app:
+  platform: macos
+  xcodegen: App/Offstage/project.yml
+  scheme: MferenceHarness
+
+reviews:
+  automatic: true
+  max_runs_per_pr: 5
+
+flows:
+  - name: Send a chat message and start a fresh conversation
+    paths:
+      - App/Fixtures/UIHarness/default/harness.json
+      - App/Offstage/
+      - App/Scripts/ui-harness.sh
+      - App/Fixtures/UIHarness/default/chat.json
+      - App/Sources/MferenceMac/
+      - App/Sources/MferenceAppUI/Chat/
+      - App/Sources/MferenceAppUI/Shell/
+      - App/Sources/MferenceAppUI/Adapters/
+      - App/Sources/MferenceAppCore/Chat/
+      - App/Sources/MferenceAppCore/Services/
+      - App/Sources/MferenceAppCore/Navigation/
+    goal: 'Click New chat in the sidebar, send exactly "hello" and wait for the reply to finish. Then start a new chat.'
+    expect: 'The reply begins with "Hello!" and mentions chat.json. In the new chat the previous answer is gone and the message field is empty.'
+  - name: Preview the matching lease clause
+    paths:
+      - App/Fixtures/UIHarness/default/harness.json
+      - App/Sources/MferenceAppCore/Find/
+      - App/Sources/MferenceAppUI/Find/
+      - App/Fixtures/UIHarness/default/Documents/
+    goal: 'Open Find. Search for "Monthly rent", press Return and select lease-unit-4b.txt in the results. Stay inside the app.'
+    expect: 'The lease appears in the results and its preview shows the monthly rent of 1,450.'
+  - name: Find a note by its contents
+    paths:
+      - App/Fixtures/UIHarness/default/harness.json
+      - App/Sources/MferenceAppCore/Notes/
+      - App/Sources/MferenceAppUI/Notes/
+      - App/Fixtures/UIHarness/default/recordings.json
+    goal: 'Open Notes. Search notes and transcripts for "basil" and open Weekly groceries.'
+    expect: 'Weekly groceries appears in the filtered list, Gift ideas is absent from that list, and the opened note contains "Oat milk, eggs, basil, lemons, rice".'
+  - name: Keep the idle timeout when switching settings panes
+    paths:
+      - App/Fixtures/UIHarness/default/harness.json
+      - App/Sources/MferenceAppUI/Settings/
+      - App/Sources/MferenceAppUI/ModelLibrary/
+      - App/Sources/MferenceAppCore/Settings/
+      - App/Sources/MferenceAppCore/Models/
+    goal: 'Open Settings > Models > Model library. Scroll to Unload when idle and choose 5 minutes, then 30 minutes. Click Back to Settings, visit Privacy, then return to Models. Do not download anything.'
+    expect: 'Unload when idle changes from 5 min to 30 min and the Models summary says "Unload after 30 minutes of inactivity" after returning.'

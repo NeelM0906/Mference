@@ -66,6 +66,14 @@ class UIHarnessScriptArgumentTests(unittest.TestCase):
     def test_unknown_option_is_refused(self) -> None:
         self.assertEqual(self.run_harness("--bogus").returncode, 64)
 
+    def test_build_only_still_requires_a_debug_harness(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, MFERENCE_UI_HARNESS_BIN_DIR=tmp)
+            result = subprocess.run(["bash", str(HARNESS), "--no-build", "--build-only"],
+                                    capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("MferenceMac not found", result.stderr)
+
     def test_missing_fixture_is_refused_before_building(self) -> None:
         result = self.run_harness("--no-build", "/nonexistent/ui-harness-fixture")
         self.assertEqual(result.returncode, 66, result.stderr)
