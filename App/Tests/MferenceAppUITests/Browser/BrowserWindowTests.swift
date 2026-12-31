@@ -157,13 +157,54 @@ import Testing
 
     // MARK: The window
 
+    /// An errand whose end closes the window before it says so.
+    @Test func anErrandThatClosesTheWindowIsStoppedOnce() {
+        final class Closing: BrowserWindowModel {
+            var pageView: NSView?, site: String?, path = "", isSecure = true, canGoBack = false, title = "", detail: String?
+            var steps: [BrowserStep] = [], marks: [BrowserMark] = [], phase = BrowserPhase.working
+            var stops = 0, onStop: () -> Void = {}
+            nonisolated func access<M>(_: KeyPath<Closing, M>) {}
+            func goBack() {}
+            func takeOver() {}
+            func handBack() {}
+            func stop() { stops += 1; if stops < 5 { onStop() }; phase = .stopped }
+        }
+        let old = Closing(), next = PreviewBrowserErrand(.working), browser = BrowserWindow(show: { _ in })
+        old.onStop = { browser.close() }
+        browser.present(old) { EmptyView() }
+        browser.present(next) { EmptyView() }
+        #expect(old.stops == 1 && next.pressed.isEmpty && browser.window != nil)
+        browser.close()
+    }
+
+    @Test func takeoverCancelsOnlyTheBrowserQuestionInThatChat() async throws {
+        let browser = BrowserWindow(show: { _ in }), agent = BrowserAgent(folder: .temporaryDirectory)
+        let chat = UUID(), approvals = ToolApprovals()
+        browser.connect(agent: agent, approvals: approvals)
+        func make(_ plugin: String, _ id: UUID) -> ToolApprovalRequest {
+            ToolApprovalRequest(conversation: id, toolName: "send", pluginID: plugin, effect: .sends,
+                                presentation: ToolPresentation(title: "Send", summary: "One item"), mayAllowForChat: false)
+        }
+        let requests = [make("browser", chat), make("mail-tools", chat), make("browser", UUID())]
+        let tasks = requests.map { item in Task { await approvals.ask(item) } }
+        defer { tasks.forEach { $0.cancel() } }
+        let end = ContinuousClock.now + .seconds(2)
+        while approvals.pending.count != 3 && ContinuousClock.now < end { await Task.yield() }
+        try #require(approvals.pending.count == 3)
+        agent.withdrawQuestion(chat)
+        #expect(Set(approvals.pending.map(\.id)) == Set(requests.dropFirst().map(\.id)))
+        #expect(await tasks[0].value == .cancelled)
+    }
+
     @Test func closingTheWindowEndsTheErrand() throws {
         for (phase, ends) in [(BrowserPhase.working, true), (.asking, true), (.personHasPage, true), (.finished, false), (.stopped, false)] {
             let errand = PreviewBrowserErrand(phase), browser = BrowserWindow(show: { _ in })
+            var closed = 0
+            browser.onClose = { closed += 1 }
             browser.present(errand) { EmptyView() }
             try #require(browser.window).close()
             #expect(errand.pressed == (ends ? ["stop"] : []), "\(phase)")
-            #expect(browser.window == nil)
+            #expect(browser.window == nil && closed == 1)
         }
     }
 

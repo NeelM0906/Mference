@@ -33,18 +33,21 @@ struct MailSearch: Sendable, Hashable {
                 && !(unreadOnly && message.isRead)
         }
         guard !words.isEmpty else { return Result(messages: inRange, wordsFound: 0) }
-        let counts = inRange.map { message in
-            let text = Self.text(of: message)
-            return words.count { text.contains($0) }
-        }
+        let counts = inRange.map { Self.count(words, in: Self.fields(of: $0)) }
         let most = counts.max() ?? 0
         guard most > 0 else { return Result(messages: [], wordsFound: 0) }
         return Result(messages: zip(inRange, counts).filter { $0.1 == most }.map(\.0), wordsFound: most)
     }
 
-    private static func text(of message: MailMessageSummary) -> String {
-        fold(([message.senderName, message.senderAddress, message.subject, message.snippet]
-            + message.recipients.flatMap { [$0.name, $0.address] }).joined(separator: "\n"))
+    /// How many of `words` (folded) are in `fields`.
+    static func count(_ words: [String], in fields: [String]) -> Int {
+        let text = fold(fields.joined(separator: "\n"))
+        return words.count { text.contains($0) }
+    }
+
+    private static func fields(of message: MailMessageSummary) -> [String] {
+        [message.senderName, message.senderAddress, message.subject, message.snippet]
+            + message.recipients.flatMap { [$0.name, $0.address] }
     }
 
     private static func fold(_ text: String) -> String {

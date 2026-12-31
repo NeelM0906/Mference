@@ -14,6 +14,7 @@ public final class LiveToolSettings: ToolSettingsPage {
 
     /// Lines under a plugin's tools, by plugin id.
     static let footnotes = [
+        "browser": "Turn on Web in chat to open a temporary window. Sites can see what goes into their fields. Take over for passwords, codes and purchases. Closing the window clears its site data.",
         "mail": "Chats never send mail. You send drafts from Mail.",
         "mail-tools": mailTools(errands: OpenAgentFeatures.mailErrands),
     ]

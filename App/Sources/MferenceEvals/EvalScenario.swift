@@ -26,6 +26,11 @@ public struct EvalScenario: Codable, Sendable, Hashable {
     /// How the person answers a tool's approval card. A tool not named here
     /// is declined: the scenario did not ask for it.
     public var approvals: [String: Decision]
+    /// The skill the person picked with "/"; "" when skills are on and none is
+    /// picked. Nil: the chat has no skills and no errands over the mail.
+    public var skill: String?
+    /// Addresses the person ticks on an approval card with boxes.
+    public var ticks: [String]?
     public var turns: [String]
     /// Each turn is stopped after this long.
     public var timeoutSeconds: Double
@@ -42,6 +47,11 @@ public struct EvalMail: Codable, Sendable, Hashable {
     /// What the list shows of it: the model must read the message for the rest.
     public var begins: String
     public var text: String
+    /// Header fields by lowercased name, such as "list-unsubscribe".
+    public var headers: [String: String]?
+    public var unread: Bool?
+    /// The folder's name; the inbox when nil.
+    public var folder: String?
 }
 
 /// What the web returns, for every query alike.
@@ -77,6 +87,8 @@ public struct EvalCase: Sendable {
     public var pages: [EvalWebPage]
     /// The inbox; empty without a `mail.json`.
     public var mail: [EvalMail] = []
+    /// `breaches.json`: what the public list of breaches answers.
+    public var breaches = Data("[]".utf8)
 
     public var filesFolder: URL { directory.appending(path: "files", directoryHint: .isDirectory) }
 
@@ -105,9 +117,11 @@ public struct EvalCase: Sendable {
         let hasPages = FileManager.default.fileExists(atPath: directory.appending(path: "web.json").path)
         try require(hasPages || !scenario.web, "web is on but there is no web.json")
         let hasMail = FileManager.default.fileExists(atPath: directory.appending(path: "mail.json").path)
-        let result = EvalCase(scenario: scenario, directory: directory,
+        var result = EvalCase(scenario: scenario, directory: directory,
                               pages: hasPages ? try read([EvalWebPage].self, "web.json") : [],
                               mail: hasMail ? try read([EvalMail].self, "mail.json") : [])
+        let breaches = directory.appending(path: "breaches.json")
+        if FileManager.default.fileExists(atPath: breaches.path) { result.breaches = try Data(contentsOf: breaches) }
         for message in result.mail {
             try require(EvalTime.date(message.date) != nil, "\(message.subject) needs a date written YYYY-MM-DDTHH:MM")
         }

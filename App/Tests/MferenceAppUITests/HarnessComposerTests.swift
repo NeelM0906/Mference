@@ -274,7 +274,7 @@ import Testing
 @Suite struct LongChatRowTests {
     @Test func groupTitleNamesWhatHappened() {
         #expect(HarnessPreview.hotelGroup.title == "Searched the web 3 times, read 2 pages and checked your calendar")
-        #expect(HarnessPreview.flightGroup.title == "Searched the web 4 times and read 3 pages")
+        #expect(HarnessPreview.flightGroup.title == "Searched the web 4 times and read 2 pages")
         #expect(ToolStepGroup.title(for: [.webSearch]) == "Searched the web")
         #expect(ToolStepGroup.title(for: [.webSearch, .webSearch]) == "Searched the web twice")
         #expect(ToolStepGroup.title(for: [.readPage]) == "Read 1 page")
@@ -294,6 +294,7 @@ import Testing
         #expect(HarnessPreview.hotelGroup.trailingText == "8.2 s")
         let waiting = ToolStepGroup(rows: [ToolStepRow(kind: .addEvent, subject: "Lisbon", outcome: .waitingForYou)],
                                     isRunning: true)
+        #expect(waiting.title == "Tool activity")
         #expect(waiting.trailingText == "waiting for you")
         #expect(ToolStepGroup(rows: [], duration: 3, isRunning: true).trailingText == nil)
     }

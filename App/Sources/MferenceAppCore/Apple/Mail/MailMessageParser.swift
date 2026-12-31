@@ -382,6 +382,9 @@ public enum MailHTML {
                 images.append(String(String.UnicodeScalarView(chars[tagStart...cursor])))
             } else if name == "li", !closing {
                 text.append(contentsOf: "• ".unicodeScalars)
+            } else if closing, name == "td" || name == "th" {
+                // "Total" and "$9.99" in two cells are two words.
+                text.append("\t")
             } else if closing, blockElements.contains(name) {
                 text.append("\n")
             }

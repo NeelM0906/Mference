@@ -17,7 +17,30 @@ enum PrivacyExamples {
             self.text = text
             self.found = found
         }
+
+        /// The same text with `sign` at that place of every part.
+        func adding(_ sign: String, _ place: Place) throws -> String {
+            var out = "", rest = text[...]
+            for part in found {
+                let range = try #require(rest.firstRange(of: part.text))
+                let middle = part.text.index(part.text.startIndex, offsetBy: part.text.count / 2)
+                out += rest[..<range.lowerBound] + (place == .before ? sign : "") + part.text[..<middle]
+                    + (place == .inside ? sign : "") + part.text[middle...] + (place == .after ? sign : "")
+                rest = rest[range.upperBound...]
+            }
+            return out + rest
+        }
     }
+
+    enum Place: Sendable { case before, inside, after }
+
+    /// An accent, a zero-width joiner and space, a soft hyphen, an Arabic
+    /// number sign, a skin tone, a control character: each joins a letter or is
+    /// not seen. The last three are letters that join only the one after or
+    /// before them.
+    static let hidingSigns: [(String, Place)] = ["\u{301}", "\u{200D}", "\u{200B}", "\u{AD}", "\u{600}", "\u{1F3FB}", "\u{8}"]
+        .flatMap { [($0, .before), ($0, .inside), ($0, .after)] }
+        + [("\u{D4E}", .before), ("\u{D4E}\u{D4E}", .before), ("\u{E33}", .after)]
 
     struct Part: Sendable, Hashable {
         let kind: PersonalDetail.Kind
@@ -40,6 +63,10 @@ enum PrivacyExamples {
         Example("2026 6011 1111 1111 1117 2026", Part(.cardNumber, "6011 1111 1111 1117")),
         Example("card\u{FF14}\u{FF12}\u{FF14}\u{FF12} 4242 4242 4242", Part(.cardNumber, "\u{FF14}\u{FF12}\u{FF14}\u{FF12} 4242 4242 4242")),
         Example("4 2 4 2 4 2 4 2 4 2 4 2 4 2 4 2", Part(.cardNumber, "4 2 4 2 4 2 4 2 4 2 4 2 4 2 4 2")),
+        Example("dankort 5019 0000 0000 0008", Part(.cardNumber, "5019 0000 0000 0008")),
+        Example("card 4222222222222", Part(.cardNumber, "4222222222222")),
+        // A barcode can also match a 13-digit Visa. Its label cannot exempt it.
+        Example("barcode 4006381330060", Part(.cardNumber, "4006381330060")),
         // IBANs
         Example("send it to GB82 WEST 1234 5698 7654 32 today", Part(.iban, "GB82 WEST 1234 5698 7654 32")),
         Example("iban:de89370400440532013000.", Part(.iban, "de89370400440532013000")),
@@ -62,6 +89,9 @@ enum PrivacyExamples {
         Example("020 7946 0958", Part(.phone, "020 7946 0958")),
         Example("mobil 070-174 06 05", Part(.phone, "070-174 06 05")),
         Example("06.39.98.12.34", Part(.phone, "06.39.98.12.34")),
+        Example("+46 70 174 06 05 219-09-9999", Part(.phone, "+46 70 174 06 05"),
+                Part(.socialSecurityNumber, "219-09-9999")),
+        Example("who called +46 70 174 06 05 2026", Part(.phone, "+46 70 174 06 05")),
         Example("0046 70 174 06 05", Part(.phone, "0046 70 174 06 05")),
         // US social security numbers
         Example("ssn 219-09-9999", Part(.socialSecurityNumber, "219-09-9999")),
@@ -86,6 +116,242 @@ enum PrivacyExamples {
         // More than one kind
         Example("Marta, 555-010-0142, marta@post.example, 4242 4242 4242 4242", Part(.phone, "555-010-0142"),
                 Part(.email, "marta@post.example"), Part(.cardNumber, "4242 4242 4242 4242")),
+    ]
+
+    /// Named as one in the text around them.
+    static let passwords: [Example] = [
+        Example("log in with password: hunter2", Part(.password, "hunter2")),
+        Example("my wifi password is Blue-Kettle-42.", Part(.password, "Blue-Kettle-42")),
+        Example("Password = correcthorse", Part(.password, "correcthorse")),
+        Example("https://shop.example/login?user=marta&pwd=letmein&next=1", Part(.password, "letmein")),
+        Example("DB_PASSWORD=\"two words\"", Part(.password, "two words")),
+        Example("the passcode was 482913", Part(.password, "482913")),
+        Example("my password is: hunter2", Part(.password, "hunter2")),
+        Example("**Password:** hunter2", Part(.password, "hunter2")),
+        Example("**Password**: `hunter2`", Part(.password, "hunter2")),
+        Example("Password:\nhunter2", Part(.password, "hunter2")),
+        Example("password: \"hunter2 and more", Part(.password, "hunter2")),
+        Example("password: 'don't-tell-42'", Part(.password, "don't-tell-42")),
+        Example("password: a&b9!xyz", Part(.password, "a&b9!xyz")),
+        Example("{\"user\":\"marta\",\"password\":\"correcthorse\"}", Part(.password, "correcthorse")),
+        Example("password: \"open sesame\"", Part(.password, "open sesame")),
+        // Whose or what for, in a few words or in brackets
+        Example("my password for netflix is hunter2", Part(.password, "hunter2")),
+        Example("The password for the guest wifi is Blue-Kettle-42", Part(.password, "Blue-Kettle-42")),
+        Example("password to my old router: hunter2", Part(.password, "hunter2")),
+        Example("Password (wifi): hunter2", Part(.password, "hunter2")),
+        Example("**Password for the wifi:** hunter2", Part(.password, "hunter2")),
+        Example("password for the wifi - hunter2", Part(.password, "hunter2")),
+        // A dash, an arrow, a table, XML
+        Example("**Password** - hunter2", Part(.password, "hunter2")),
+        Example("my password is -hunter2", Part(.password, "-hunter2")),
+        Example("Password - hunter2", Part(.password, "hunter2")),
+        Example("Password \u{2013} hunter2", Part(.password, "hunter2")),
+        Example("password -> hunter2", Part(.password, "hunter2")),
+        Example("| Password | hunter2 |", Part(.password, "hunter2")),
+        Example("<password>correcthorse</password>", Part(.password, "correcthorse")),
+        Example("'password' => 'hunter2'", Part(.password, "hunter2")),
+        // Further down
+        Example("The password is:\n\nhunter2", Part(.password, "hunter2")),
+        Example("Password:\n\n**hunter2**", Part(.password, "hunter2")),
+        Example("Password:\n```\nhunter2\n```", Part(.password, "hunter2")),
+        // Signs and words that look like something else
+        Example("my password is \"correct horse battery staple\"", Part(.password, "correct horse battery staple")),
+        Example("password: x9K!mQ2[", Part(.password, "x9K!mQ2[")),
+        Example("password=a&b9!xyz&next=1", Part(.password, "a&b9!xyz")),
+        Example("password: 24hourParty!", Part(.password, "24hourParty")),
+        Example("password: $UMMER2026", Part(.password, "$UMMER2026")),
+        Example("https://marta:open.sesame@files.example/x", Part(.password, "open.sesame")),
+        // Four to eight digits after "PIN" or "passcode"
+        Example("PIN: 4821", Part(.password, "4821")),
+        Example("PIN is 4821", Part(.password, "4821")),
+        Example("my pin is 1984.", Part(.password, "1984")),
+        Example("passcode 4821", Part(.password, "4821")),
+        Example("unlock with sim_pin 4821, please", Part(.password, "4821")),
+        Example("PIN 1984", Part(.password, "1984")),
+        Example("my card pin 1969", Part(.password, "1969")),
+        Example("my PIN number is 48213090", Part(.password, "48213090")),
+        Example("PIN code: 482913", Part(.password, "482913")),
+        Example("PIN code 4821", Part(.password, "4821")),
+        Example("PIN-Code: 4821", Part(.password, "4821")),
+        Example("the PIN for my card is 4821", Part(.password, "4821")),
+        Example("PIN (sim) - 4821", Part(.password, "4821")),
+        Example("**PIN:**\n\n`4821`", Part(.password, "4821")),
+        Example("| PIN | 4821 |", Part(.password, "4821")),
+        Example("<pin>4821</pin>", Part(.password, "4821")),
+        Example("{\"pin\":4821,\"user\":\"marta\"}", Part(.password, "4821")),
+        Example("https://bank.example/?pin=4821&next=1", Part(.password, "4821")),
+        Example("{\"userPin\":\"4821\"}", Part(.password, "4821")),
+        Example("my simPIN 4821", Part(.password, "4821")),
+        Example("my iPhone 15 PIN 4821", Part(.password, "4821")),
+        Example("SIM 2 PIN 4821", Part(.password, "4821")),
+        Example("password: kX9(mQ2)!z", Part(.password, "kX9(mQ2)!z")),
+        // "is", and then the next line
+        Example("Your password is\nhunter2", Part(.password, "hunter2")),
+        Example("The password is\n\nhunter2", Part(.password, "hunter2")),
+        Example("Your PIN is\n4821", Part(.password, "4821")),
+        // A row whose first cell says more than "password"
+        Example("| Wi-Fi password | Blue-Kettle-42 |", Part(.password, "Blue-Kettle-42")),
+        Example("| Password for the wifi | hunter2 |", Part(.password, "hunter2")),
+        Example("| SIM PIN | 4821 |", Part(.password, "4821")),
+        // Words joined by dashes, a mark with no space, a code block on one line
+        Example("passphrase: correct-horse-battery-staple", Part(.password, "correct-horse-battery-staple")),
+        Example("my password is correct-horse-battery-staple", Part(.password, "correct-horse-battery-staple")),
+        Example("password for wifi:hunter2", Part(.password, "hunter2")),
+        Example("PIN for my card:4821", Part(.password, "4821")),
+        Example("Password: ```hunter2```", Part(.password, "hunter2")),
+    ]
+
+    /// Perhaps one: asked about, not refused. Wherever it stands in a text that
+    /// speaks of a password, a PIN or a "pass".
+    static let possiblePasswords: [Example] = [
+        // Behind the name, whatever it is called
+        Example("wifi pass: hunter2", Part(.possiblePassword, "hunter2")),
+        Example("https://a.example/login?user=marta&pass=hunter2&next=1", Part(.possiblePassword, "hunter2")),
+        Example("DB_PASS=hunter2", Part(.possiblePassword, "hunter2")),
+        Example("{\"userPass\":\"hunter2\"}", Part(.possiblePassword, "hunter2")),
+        Example("{\"pass\":\"hunter2\",\"user\":\"marta\"}", Part(.possiblePassword, "hunter2")),
+        Example("https://bank.example/?userpin=4821", Part(.possiblePassword, "4821")),
+        Example("mypin: 4821", Part(.possiblePassword, "4821")),
+        Example("rootpw: hunter2", Part(.possiblePassword, "hunter2")),
+        Example("dbpw=hunter2", Part(.possiblePassword, "hunter2")),
+        Example("rootpw hunter2", Part(.possiblePassword, "hunter2")),
+        Example("simpin 4821", Part(.possiblePassword, "4821")),
+        Example("wifi pass: sunshine", Part(.possiblePassword, "sunshine")),
+        Example("Kennwort: Blau-42", Part(.possiblePassword, "Blau-42")),
+        Example("palavra-passe: sol42", Part(.possiblePassword, "sol42")),
+        Example("motdepasse=soleil42", Part(.possiblePassword, "soleil42")),
+        Example("pass word: hunter2", Part(.possiblePassword, "hunter2")),
+        Example("pass (wifi): hunter2", Part(.possiblePassword, "hunter2")),
+        Example("password_hash: 5f4dcc3b5aa765d6", Part(.possiblePassword, "5f4dcc3b5aa765d6")),
+        // With no mark, or with words between
+        Example("password hunter2", Part(.possiblePassword, "hunter2")),
+        Example("wifi pass hunter2", Part(.possiblePassword, "hunter2")),
+        Example("ssh marta pass hunter2", Part(.possiblePassword, "hunter2")),
+        Example("Pass - hunter2", Part(.possiblePassword, "hunter2")),
+        Example("the pass for the wifi is hunter2", Part(.possiblePassword, "hunter2")),
+        Example("mein Passwort lautet Blau-42", Part(.possiblePassword, "Blau-42")),
+        Example("le mot de passe est soleil42", Part(.possiblePassword, "soleil42")),
+        Example("I changed my password to hunter2", Part(.possiblePassword, "hunter2")),
+        Example("set the wifi password to Blue-Kettle-42", Part(.possiblePassword, "Blue-Kettle-42")),
+        Example("The password is now hunter2", Part(.possiblePassword, "hunter2")),
+        Example("The password you need is hunter2", Part(.possiblePassword, "hunter2")),
+        Example("Password reminder: hunter2", Part(.possiblePassword, "hunter2")),
+        Example("Password for St. Mary's wifi: hunter2", Part(.possiblePassword, "hunter2")),
+        Example("password for the old router in the attic behind the boxes is hunter2", Part(.possiblePassword, "hunter2")),
+        Example("wifi password correct-horse-battery-staple", Part(.possiblePassword, "correct-horse-battery-staple")),
+        Example("PIN #4821", Part(.possiblePassword, "4821")),
+        Example("The PIN is now 4821", Part(.possiblePassword, "4821")),
+        Example("PUK 48213090", Part(.possiblePassword, "48213090")),
+        // Before the name
+        Example("hunter2 is my password", Part(.possiblePassword, "hunter2")),
+        Example("use hunter2 as the passphrase", Part(.possiblePassword, "hunter2")),
+        Example("4821 is my PIN", Part(.possiblePassword, "4821")),
+        // On another line, in a list, in HTML
+        Example("Pass\nhunter2", Part(.possiblePassword, "hunter2")),
+        Example("Your PIN\n4821", Part(.possiblePassword, "4821")),
+        Example("Password:\n\n\n\n\nhunter2", Part(.possiblePassword, "hunter2")),
+        Example("Password:\n- hunter2", Part(.possiblePassword, "hunter2")),
+        Example("Password:\n> hunter2", Part(.possiblePassword, "hunter2")),
+        Example("<b>Password:</b> hunter2", Part(.possiblePassword, "hunter2")),
+        Example("Password:<br>hunter2", Part(.possiblePassword, "hunter2")),
+        // In a table, in any column
+        Example("Wi-Fi password | hunter2", Part(.possiblePassword, "hunter2")),
+        Example("| User | Password |\n|---|---|\n| marta | hunter2 |\n| piet | Blau-42 |", Part(.possiblePassword, "hunter2"), Part(.possiblePassword, "Blau-42")),
+        Example("| Site | User | Password | Notes |\r\n|---|---|---|---|\r\n| a.example | marta | hunter2 | old |", Part(.possiblePassword, "hunter2")),
+        Example("| Card | PIN |\n|--|--|\n| blue | 4821 |", Part(.possiblePassword, "4821")),
+        // An ordinary word, right after the name and "is", "to", ":" or "="
+        Example("my password is sunshine", Part(.possiblePassword, "sunshine")),
+        Example("Password: sunshine", Part(.possiblePassword, "sunshine")),
+        Example("change the wifi password to sunshine please", Part(.possiblePassword, "sunshine")),
+        Example("dbpass = sunshine", Part(.possiblePassword, "sunshine")),
+        Example("my wifi password is blue kettle 42", Part(.possiblePassword, "blue")),
+        Example("passphrase: correct horse battery staple", Part(.possiblePassword, "correct")),
+        // Capitals and signs
+        Example("password: kJhGfDsAqW", Part(.possiblePassword, "kJhGfDsAqW")),
+        Example("password: Kettle42(", Part(.possiblePassword, "Kettle42")),
+        Example("password: 1234#", Part(.possiblePassword, "1234#")),
+        // Starting with a sign, and with only digits or a dot in it
+        Example("admin pass: @dmin123", Part(.possiblePassword, "@dmin123")),
+        Example("Kennwort: $ommer2026", Part(.possiblePassword, "$ommer2026")),
+        Example("{\"username\":\"marta\",\"pass\":\"$ummer2026\"}", Part(.possiblePassword, "$ummer2026")),
+        Example("I changed my password to $ummer2026", Part(.possiblePassword, "$ummer2026")),
+        Example("password: 12-34", Part(.possiblePassword, "12-34")),
+        Example("I changed my password to 4821", Part(.possiblePassword, "4821")),
+        Example("wifi password 48213", Part(.possiblePassword, "48213")),
+        Example("wifi pass: open.sesame", Part(.possiblePassword, "open.sesame")),
+        Example("password=kettle.password", Part(.possiblePassword, "kettle.password")),
+        // PINs: a year of birth, joined to the name, by another name
+        Example("I changed my PIN to 1984", Part(.possiblePassword, "1984")),
+        Example("1984 is my PIN", Part(.possiblePassword, "1984")),
+        Example("4821 PIN", Part(.possiblePassword, "4821")),
+        Example("SIM 1 PUK 48213090", Part(.possiblePassword, "48213090")),
+        Example("PIN-4821", Part(.possiblePassword, "PIN-4821")),
+        Example("PIN4821", Part(.possiblePassword, "PIN4821")),
+        Example("the PIN is now 4821#", Part(.possiblePassword, "4821#")),
+        Example("4821 is my pincode", Part(.possiblePassword, "4821")),
+        Example("Geheimzahl: 4821", Part(.possiblePassword, "4821")),
+        // It could also be a phone number or an address
+        Example("I changed the wifi password to 5550100142", Part(.possiblePassword, "5550100142")),
+        Example("change my password to Kettle@home.blue", Part(.possiblePassword, "Kettle@home.blue")),
+        Example("Wi-Fi passkey: hunter2", Part(.possiblePassword, "hunter2")),
+        Example("wifi pass AB1234", Part(.possiblePassword, "AB1234")),
+        Example("mi contrase\u{F1}a es sol42", Part(.possiblePassword, "sol42")),
+        Example("a senha \u{E9} sol42", Part(.possiblePassword, "sol42")),
+        Example("hunter2 is my pass\u{AD}word", Part(.possiblePassword, "hunter2")),
+        Example("4821 is my \u{FF30}\u{FF29}\u{FF2E}", Part(.possiblePassword, "4821")),
+    ]
+
+    /// Ordinary texts that are asked about all the same: they speak of a
+    /// password, and something in them looks like one.
+    static let needlessQuestions: [String] = [
+        "<input type=\"password\"> autocomplete2 not working",
+        "\"incorrect password\": outlook 2026",
+        "if (password === confirmPassword2)",
+        "django password_is_usable2",
+        "password hashing algorithm is SHA256",
+        "1Password - iPhone15 app",
+        "password cracking speed - RTX4090",
+        "PIN code 94107",
+        "restaurants near pincode 560001",
+        "if pin == 1234",
+        "olympic pin 1984 los angeles",
+        "16-pin 4090 adapter",
+        "8 pin 3080 cable",
+        "my password is correct but the mac stays locked",
+        "password hash bcrypt vs argon2",
+        "reset password Windows11",
+        "forgot password: help",
+    ]
+
+    /// Names for a password, marks and values: whatever they are put together
+    /// to is refused or asked about.
+    static let namedPasswords: [(text: String, value: String)] = {
+        let names = ["password", "Wi-Fi password", "Netflix Password", "admin passwd", "passphrase", "login_password_2", "DB_PASSWORD",
+                     "wifi pass", "db_pass", "userPass", "router pwd", "wifi pw", "Kennwort", "Mot de passe", "Contrase\u{F1}a", "senha"]
+        let marks = [": ", ":", " : ", "=", " = ", " is ", " was ", " -> ", " | ", ":\n", ":\n\n", " is\n", ": \"", " = '", ": `", ":** "]
+        let values = ["hunter2", "Blue-Kettle-42", "correct-horse-battery-staple", "kJhGfDsAqW", "x9K!mQ2", "a&b9xyz", "24hourParty", "482913"]
+        return names.flatMap { name in
+            marks.flatMap { mark in
+                values.map { value in
+                    let closing = ["\"", "'", "`"].first { mark.hasSuffix($0) } ?? ""
+                    return ("\(name)\(mark)\(value)\(closing)", value)
+                }
+            }
+        }
+    }()
+
+    /// Ordinary words away from the name, or one cut in two.
+    static let unseenPasswords: [String] = [
+        "sunshine is my password",
+        "the password for the wifi is sunshine",
+        "my PIN: 48 21",
+    ]
+
+    /// Holding a password word only as a part of another word.
+    static let noPasswordWords: [String] = [
+        "how to bleed a radiator", "shopping list", "spinning top", "boarding pass for flight SK1234", "desenhar um gato",
+        "Pinterest ideas", "compass app",
     ]
 
     /// Up to three labels in front of an address, as logs, searches in files
@@ -166,6 +432,10 @@ enum PrivacyExamples {
         "4242 4242 4242 4241",
         "order 1234567812345670",
         "imei 353918057300127",
+        "imei 352900000000005",
+        "jeans waist 30 32 34 36 38 40 42 44",
+        "rtx 3050 3060 3070 3080",
+        "ryzen 5500 5600 5700 5800",
         "37/90 = 0.4111111111111111",
         "compare 4000 5000 6000 7000",
         // IBANs: a wrong checksum, too short, no such country
@@ -177,6 +447,7 @@ enum PrivacyExamples {
         "npm install react@18.2.0",
         "@media (min-width: 600px)",
         "meet @ 5.30",
+        "logo@2x.png size",
         // Phone numbers: dates, times, amounts, versions, ISBNs, ids, ranges
         "events 2026-12-24 to 2026-12-26",
         "24.12.2026 10:30 - 24.12.2026 11:45",
@@ -188,6 +459,8 @@ enum PrivacyExamples {
         "299 792 458 m/s",
         "square root of 5 is 2.2360679775",
         "0.123456789",
+        "golden ratio 1.6180339887",
+        "isbn 0141439513",
         "Windows 10.0.22631.4602",
         "ISBN 978-0-306-40615-7",
         "ISBN 0-306-40615-2",
@@ -223,9 +496,55 @@ enum PrivacyExamples {
         "task-force-for-international-cooperation-2026",
         "hf_hub_download example",
         "ghp_ tokens on GitHub",
+        "too short: ghp" + "_aB3dE6aB3dE6aB3dE6",
         "eyJhbGciOiJIUzI1NiJ9.short",
         "-----BEGIN PUBLIC KEY-----",
         "eyJhbGciOiJIUzI1NiJ9 meaning",
+        // Passwords: about them, not one
+        "how to reset my password",
+        "password is incorrect after update",
+        "forgot password: what to do",
+        "password manager for mac",
+        "mac says password is \"incorrect\" but it is right",
+        "forgot password: what's next",
+        "1Password is $2.99 a month",
+        "wifi password is 8-63 characters long",
+        "password is 12-character minimum",
+        "{\"reset_password\":true}",
+        "{\"a\":1,\"show_password\":false}",
+        "zod password: z.string().min(8)",
+        "python password = getpass.getpass() hangs",
+        "docker run -e PASSWORD=$DB_PASSWORD",
+        "input[type=\"password\"]::placeholder not working",
+        "input[type=\"password\"]:focus css",
+        "passwords.filter(password => password.length)",
+        "Reset your password:\nhttps://shop.example/r/8f3a",
+        "password for wifi is wrong",
+        "https://shop.example/account?reset_password=true",
+        "https://shop.example:8080/a@b",
+        "reset netflix password",
+        "sim pin iphone 2026",
+        "password reset email not arriving",
+        "best password manager 2026",
+        "wifi password sharing iphone",
+        "forgot password outlook 2026",
+        "ski pass is 450 euro",
+        "brenner pass - 1370 m",
+        "boarding pass: gate 12",
+        "game pass: call of duty",
+        "low-pass filter 500Hz",
+        "usb-c pass-through charging 100W",
+        "db_pass meaning",
+        // PINs: postal codes, parts, years, too short or too long
+        "pin 12 of the connector",
+        "dowel pin 8x30",
+        "pin: 4821-03 spare part",
+        "LGA1700 pins: 1700",
+        "iphone passcode 2026 update",
+        "the PIN is 4 digits",
+        "how to pin a tab",
+        "tracking pin: 123456789",
+        "shopping: 4821",
         // Everyday searches
         "how to bleed a radiator",
         "best laptop under 1500 in 2026",

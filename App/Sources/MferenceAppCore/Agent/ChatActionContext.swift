@@ -33,7 +33,7 @@ enum ChatActionContext {
     private static func mayNeedActions(_ text: String) -> Bool {
         text.contains(/\b(?:my|mine|our|calendar|events?|meetings?|appointments?|schedule|plans?|bookings?)\b/)
             || text.contains(/\b(?:available|availability|busy|free|conflicts?|clash|today|tomorrow|tonight|next|upcoming|coming up|agenda)\b/)
-            || text.contains(/\b(?:remind|reminders?|notes?|e ?mails?|inbox|reply|send|save|add|put|create|edit|move|delete|cancel|reschedule|invite)\b/)
+            || text.contains(/\b(?:remind|reminders?|notes?|e ?mails?|inbox|mail|newsletters?|subscriptions?|receipts?|charges?|breaches?|leaks?|unsubscribe|unpay|skills?|reply|send|save|add|put|create|edit|move|delete|cancel|reschedule|invite)\b/)
     }
 
     /// A pasted conversation can mention every Mac action. Only ignore those

@@ -7,7 +7,7 @@ import WebKit
 /// While Mference has the page, it stays on the sites the person allowed for
 /// this chat. Any other move, by a link, a script or a redirect, is stopped and
 /// kept in `stopped`, and `browser_open` with that address asks the person.
-/// Nor does a page send a form then. The person may go to any public site.
+/// Forms wait for explicit approval. The person may go to any public site.
 ///
 /// Not caught: a picture, a script's request or a frame whose public name
 /// leads to this Mac or the local network. Only the main page's name is looked
@@ -31,6 +31,7 @@ final class BrowserNavigationGuard: NSObject {
     }
 
     let rule: BrowserAddressRule
+    private let sends: BrowserSendGuard?
     /// Sites `browser_open` was allowed to open in this chat.
     private(set) var allowedSites: Set<String> = []
     /// What was stopped since the last action, oldest first.
@@ -65,7 +66,10 @@ final class BrowserNavigationGuard: NSObject {
     /// The person made this page stop asking.
     private var isSilenced = false
 
-    init(rule: BrowserAddressRule) { self.rule = rule }
+    init(rule: BrowserAddressRule, sends: BrowserSendGuard? = nil) {
+        self.rule = rule
+        self.sends = sends
+    }
 
     /// The delegate never hears about a picture, a script's request or a style
     /// sheet. This keeps them off this Mac and the local network, wherever an
@@ -121,13 +125,16 @@ extension BrowserNavigationGuard: WKNavigationDelegate, WKUIDelegate {
             guard mayGoBack else { return decisionHandler(.cancel) }
             mayGoBack = false
         }
-        guard wasPersons || !isForm || (isGet && isPersonsForm) else { return stop(.form, decisionHandler) }
-        isPersonsForm = isForm
+        let needsApproval = (!wasPersons || sends?.isHolding == true) && isForm && !(isGet && isPersonsForm)
+        guard !needsApproval || sends?.isHolding == true else { return stop(.form, decisionHandler) }
+        isPersonsForm = wasPersons && isForm && !needsApproval
+        let from = page, method = action.request.httpMethod?.uppercased() ?? "GET"
+        let body = isGet ? "" : action.request.httpBody.flatMap { String(data: $0, encoding: .utf8) }
 
         newestMove += 1
         // Another page can come while the name is looked up.
         let move = newestMove, namedBy = movedThrough
-        Task {
+        Task { [self] in
             // A page that moves to one new name after another must not keep every look-up of the app busy. The last move wins.
             while lookUps >= Self.maxLookUps, move == newestMove { try? await Task.sleep(for: .milliseconds(50)) }
             guard move == newestMove else { return decisionHandler(.cancel) }
@@ -140,8 +147,18 @@ extension BrowserNavigationGuard: WKNavigationDelegate, WKUIDelegate {
                 if case .newSite = refusal { saidBy.formUnion(namedBy) }
                 return stop(refusal, decisionHandler)
             }
-            movedThrough.insert(BrowserSite.allowed(by: url))
-            decisionHandler(.allow)
+            if needsApproval {
+                // The check may have waited for DNS. Taking over never releases an old send.
+                guard let sends, sends.isHolding, !personHasPage, body != nil else { return stop(.form, decisionHandler) }
+                sends.offer(.form, method: method, address: url.absoluteString, body: body, from: from) { [weak self] allowed in
+                    guard let self, allowed, move == self.newestMove else { return decisionHandler(.cancel) }
+                    self.movedThrough.insert(BrowserSite.allowed(by: url))
+                    decisionHandler(.allow)
+                }
+            } else {
+                movedThrough.insert(BrowserSite.allowed(by: url))
+                decisionHandler(.allow)
+            }
         }
     }
 
@@ -238,6 +255,7 @@ extension BrowserNavigationGuard: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping @MainActor @Sendable (String?) -> Void) {
+        if let answer = sends?.answer(prompt: prompt) { return completionHandler(answer) }
         heard(prompt, isQuestion: true)
         completionHandler(nil)
     }

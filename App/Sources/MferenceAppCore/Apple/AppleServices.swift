@@ -25,7 +25,7 @@ public final class AppleServices {
     /// questions say no model can.
     public init(assistant: AppleModelService, scan: ScanSession, calendar: CalendarWeekModel, mail: MailInboxModel,
                 connections: AppleConnections, weekAsk: WeekAskModel? = nil,
-                mailTools: (source: any MailSource, broker: any PermissionBroker)? = nil) {
+                mailTools: (source: any MailSource, broker: any PermissionBroker)? = nil, mailToolsReachTheWeb: Bool = true) {
         self.assistant = assistant
         self.scan = scan
         self.calendar = calendar
@@ -35,7 +35,10 @@ public final class AppleServices {
         let access = mailTools.map { MailToolsAccess(broker: $0.broker) }
         mailToolsAccess = access
         self.mailTools = access.flatMap { access in
-            mailTools.map { MailToolsPlugin(source: $0.source, permissions: access) }
+            mailTools.map {
+                mailToolsReachTheWeb ? MailToolsPlugin(source: $0.source, permissions: access)
+                    : .local(source: $0.source, permissions: access)
+            }
         }
     }
 
@@ -95,7 +98,7 @@ public final class AppleServices {
                              calendar: calendar, mail: mail,
                              connections: AppleConnections(calendar: calendarService, mail: mailSource, broker: broker),
                              weekAsk: WeekAskModel(calendar: calendar, answerer: WeekAnswerer(picker: WeekModelPicker(engine: engine))),
-                             mailTools: (mailSource, broker))
+                             mailTools: (mailSource, broker), mailToolsReachTheWeb: false)
     }
 }
 

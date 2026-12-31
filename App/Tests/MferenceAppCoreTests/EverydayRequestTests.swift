@@ -7,7 +7,7 @@ import Testing
 @MainActor
 @Suite struct EverydayRequestTests {
     private static let actions = ["find_events", "create_event", "edit_event", "delete_event",
-                                  "add_reminder", "create_note", "draft_mail"]
+                                  "add_reminder", "create_note", "draft_mail", "find_tools"]
 
     private static func chat(plugins: [any ToolPlugin]? = nil) -> (ChatViewModel, ScriptedEngineService) {
         let services = AppServices.preview()
@@ -198,7 +198,7 @@ import Testing
         #expect(first.options.tools == next.options.tools)
 
         let (disabled, none) = Self.chat()
-        for name in Self.actions {
+        for name in Self.actions + MailToolsPlugin.allTools.map(\.name) {
             disabled.toolSettings.setSetting(.off, for: name)
         }
         await ChatPipelineTests.ask(disabled, "What is on my calendar?")

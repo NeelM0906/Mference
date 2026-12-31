@@ -54,6 +54,9 @@ let package = Package(
         // it; Scripts/bundle.sh copies the framework into Contents/Frameworks
         // and signs it inside out.
         .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.10.1"),
+        // Connections (MCP) to web-address servers. Pinned exactly. Only
+        // MferenceAppCore/MCP imports it.
+        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", exact: "1.0.0"),
     ],
     targets: [
         .target(
@@ -66,6 +69,7 @@ let package = Package(
                 .product(name: "Mference", package: "Mference"),
                 .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "Sparkle", package: "Sparkle"),
+                .product(name: "MCP", package: "swift-sdk"),
             ],
             // Versioned web-answer prompt and tool schemas (spec 4.5.3), U3;
             // versioned meeting-summary prompts (Notes spec 6.5), N4.
@@ -110,6 +114,7 @@ let package = Package(
             dependencies: [
                 "MferenceAppCore",
                 "MferenceWeekAskFixtures",
+                .product(name: "MCP", package: "swift-sdk"),
                 .product(name: "MferenceEngine", package: "Mference"),
                 .product(name: "Mference", package: "Mference"),
             ],

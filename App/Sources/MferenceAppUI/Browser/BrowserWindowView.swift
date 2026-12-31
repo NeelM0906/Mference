@@ -147,7 +147,7 @@ public struct BrowserWindowView<Approval: View>: View {
         .clipped()
         .overlay(alignment: .top) {
             if showsHint, !model.phase.isPersonsPage {
-                Text("Mference has this page. Take over to use it yourself.")
+                Text(BrowserWindowText.locked)
                     .font(MFFont.calloutEmphasis)
                     .foregroundStyle(MFColor.onInk)
                     .padding(.horizontal, MFSpacing.l)
@@ -161,6 +161,7 @@ public struct BrowserWindowView<Approval: View>: View {
         .task(id: blockedPresses) {
             guard blockedPresses > 0 else { return }
             showsHint = true
+            AccessibilityNotification.Announcement(BrowserWindowText.locked).post()
             try? await Task.sleep(for: .seconds(BrowserWindowMetrics.hintSeconds))
             if !Task.isCancelled { showsHint = false }
         }
@@ -175,8 +176,13 @@ public struct BrowserWindowView<Approval: View>: View {
         ViewThatFits(in: .vertical) {
             errandAndQuestion
             VStack(alignment: .leading, spacing: 0) {
-                ScrollView { errand.padding([.horizontal, .top], MFSpacing.roomy).padding(.bottom, MFSpacing.m) }
-                    .defaultScrollAnchor(.bottom)
+                ScrollViewReader { list in
+                    ScrollView { errand.padding([.horizontal, .top], MFSpacing.roomy).padding(.bottom, MFSpacing.m) }
+                        .defaultScrollAnchor(.bottom)
+                        // A question makes the list shorter, and must not hide what it is about.
+                        .onChange(of: model.phase, initial: true) { list.scrollTo(model.steps.last?.id, anchor: .bottom) }
+                        .onChange(of: model.steps.last) { list.scrollTo(model.steps.last?.id, anchor: .bottom) }
+                }
                     .frame(minHeight: BrowserWindowMetrics.shortestList, idealHeight: BrowserWindowMetrics.shortestList)
                 Rectangle().fill(MFColor.hairline).frame(height: MFLayout.hairline)
                 question.padding(MFSpacing.roomy)
@@ -222,6 +228,8 @@ public struct BrowserWindowView<Approval: View>: View {
 
 /// What each phase says. One place, so the window and its tests agree.
 enum BrowserWindowText {
+    static let locked = "Mference has this page. Take over to use it yourself."
+
     static func turn(_ phase: BrowserPhase) -> String {
         switch phase {
         case .working, .asking: "Mference is browsing"
