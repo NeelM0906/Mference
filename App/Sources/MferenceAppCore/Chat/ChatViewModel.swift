@@ -902,14 +902,14 @@ public final class ChatViewModel {
 
     private func fallBackIfModelHidden() {
         guard hasLoadedOptions, option(for: model) == nil, !model.isCurrent else { return }
-        historyTrimmed = false
         let retired = model
-        model = replacementModel(for: retired)
-        if let conversation = selectedConversation {
-            let replacement = model
+        let replacement = replacementModel(for: retired)
+        // Do not enable replies on a model the conversation failed to save.
+        guard saveModelSelection(replacement) else { return }
+        historyTrimmed = false
+        model = replacement
+        if selectedID != nil {
             modelNote = "\(retired.shortName) is no longer available. New replies use \(replacement.shortName)."
-            // Change only the next model. Existing answers keep their author.
-            try? store.update(conversation) { $0.model = replacement }
         }
     }
 
@@ -1143,9 +1143,7 @@ public final class ChatViewModel {
     public var needsFirstModel: Bool { selectedID == nil && isModelUnavailable }
 
     public var isModelUnavailable: Bool {
-        guard hasLoadedOptions else { return false }
-        if case .notInstalled = option(for: model)?.availability { return true }
-        return model.isCurrent && option(for: model) == nil
+        hasLoadedOptions && !isUsable(model)
     }
 
     /// Every action that can replace a saved answer checks the same model
