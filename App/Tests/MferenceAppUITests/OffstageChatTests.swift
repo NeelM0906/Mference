@@ -18,8 +18,9 @@ import Testing
             try HarnessSnapshotTests.render(ChatView(model: chat), name: "chat-01-draft")
             try #require(chat.canSend)
             chat.send()
-            await chat.waitUntilIdle()
+            let finished = await eventually { !chat.isGenerating }
             try HarnessSnapshotTests.render(ChatView(model: chat), name: "chat-02-reply")
+            try #require(finished, "The scripted reply stalled")
             #expect(chat.errorMessage == nil)
             let reply = chat.messages.last
             #expect(reply?.role == .assistant)
