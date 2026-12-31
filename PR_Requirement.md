@@ -112,34 +112,33 @@ A new model is a maintainer decision, not a pull request to open unasked.
 Run every gate your diff needs **on the final commit, with a clean tree**.
 Any later commit, amend or rebase voids the results. Run them again.
 
-Which gates apply follows the CI scope. From the repository root,
+From the repository root, run
 `git diff --name-only --no-renames origin/main...HEAD | bash .github/scripts/ci-scope.sh`
-prints it, the same way CI computes it. A change is **docs-only** when every
-path is Markdown or an issue template that nothing CI runs reads. Markdown
-under `.github/` and `App/` counts too, but any file under `Sources/`,
-`Tests/`, `Vendor/` or `Scripts/` is code, Markdown included. Every other path
-makes it a **code** change. That includes Swift and scripts under `App/` (the
-app links the engine package), `Scripts/test.sh`, and the
-workflows and scripts under `.github/`.
+to see the PR scope. The `docs` and `site` scopes use Linux only. They cover
+unreferenced Markdown outside code trees, issue templates, the static site
+(including the Sparkle feed), README and its images, and the two website
+test files. All other changes are code, including workflows, app scripts
+and files read by tests. In mixed changes the widest scope wins.
 
 | Applies to | Gate | Command |
 |---|---|---|
 | every PR | whitespace | `git diff --check origin/main...HEAD` |
 | every PR | links | `LANG=en_US.UTF-8 ruby Scripts/check_markdown_links.rb` |
 | every PR | source archive | `python3 Scripts/check_source_archive.py` |
+| every PR | site and update feed | `python3 -B Scripts/tests/test_site.py` |
 | code changes | release build | `swift build -c release` |
 | code changes | full serial suite | `Scripts/test.sh` (no `--filter`, even where CI runs a narrower scope) |
 | code changes | app release build | `swift build -c release --package-path App --force-resolved-versions` (warnings are errors) |
-| code changes | app tests | `swift test --package-path App --force-resolved-versions` |
-| `Scripts/` touched | script tests | each `python3 Scripts/tests/test_*.py` |
+| code changes | app tests | `Scripts/test.sh -j 4 --package-path App --force-resolved-versions` |
+| code under `Scripts/` touched | script tests | each `python3 Scripts/tests/test_*.py` |
 | `App/Scripts/` touched | app script tests | each `python3 App/Scripts/tests/test_*.py` |
 | `.github/scripts/` touched | CI scope tests | `python3 .github/scripts/test_ci_scope.py` |
 
-None of these downloads or loads a model. CI on `macos-26` must be green, but
-it is narrower than this table. It is path-scoped: a docs-only PR runs only the
-scope classifier and the docs job, and a draft PR runs no job at all. On pull
-requests it does not run the root release build.
-Always use `Scripts/test.sh`, never bare `swift test`, for the root package.
+These gates do not load or download a model. For code changes the two
+`macos-26` jobs must pass. The engine runner also builds the release app
+and tests the installer while the other Mac runs the app tests, checks the
+fixture DMG and verifies the UI harness. Draft PRs skip CI. CI does not build
+root release products. Run Swift tests through `Scripts/test.sh` for both packages.
 
 ## 8. Real-model evidence
 

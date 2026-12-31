@@ -2,6 +2,7 @@
 from html.parser import HTMLParser
 from pathlib import Path
 import unittest
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
 SITE = ROOT / "site"
@@ -42,6 +43,23 @@ class SiteTests(unittest.TestCase):
         cls.tour = Tour()
         cls.tour.feed((SITE / "index.html").read_text(encoding="utf-8"))
         cls.tour.close()
+
+    def test_sparkle_feed_has_release_metadata(self):
+        sparkle = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+        items = ET.parse(SITE / "appcast.xml").findall("./channel/item")
+        self.assertTrue(items, "Sparkle needs at least one release")
+        builds = []
+        for item in items:
+            with self.subTest(title=item.findtext("title")):
+                builds.append(int(item.findtext(sparkle + "version")))
+                for field in ("shortVersionString", "minimumSystemVersion", "hardwareRequirements"):
+                    self.assertTrue(item.findtext(sparkle + field, "").strip(), field)
+                enclosure = item.find("enclosure")
+                self.assertIsNotNone(enclosure)
+                self.assertTrue(enclosure.get("url", "").startswith("https://"))
+                self.assertGreater(int(enclosure.get("length", "0")), 0)
+                self.assertTrue(enclosure.get(sparkle + "edSignature", "").strip())
+        self.assertEqual(builds, sorted(set(builds), reverse=True), "List each build once, newest first")
 
     def test_download_features_have_a_tour_stop(self):
         names = [shot["data-feature"] for shot in self.tour.shots]

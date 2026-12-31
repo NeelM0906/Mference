@@ -40,10 +40,27 @@ class CIScopeTests(unittest.TestCase):
         # Non-Markdown under docs/ (prompt sets, images) is not documentation.
         self.assertEqual(scope("docs/benchmark-prompts/release-screen-v1/cases.json"), "full")
         self.assertEqual(scope("docs/assets/probe.png"), "full")
-        self.assertEqual(scope("site/index.html"), "full")
         self.assertEqual(scope("LICENSE-GGML"), "full")
         # A Markdown file inside a directory that CI code names is code.
         self.assertEqual(scope("docs/benchmark-prompts/real-generation-v1/NOTES.md"), "full")
+
+    def test_site_and_public_tour_use_linux(self):
+        for path in ("site/index.html", "site/appcast.xml", "site/assets/js/site.js",
+                     "Scripts/tests/test_site.py", "Scripts/tests/site_navigation.html",
+                     "docs/assets/readme/chat.jpg", "README.md"):
+            with self.subTest(path=path):
+                self.assertEqual(scope(path), "site")
+                self.assertEqual(scope(PROBE, path, PROBE_NESTED), "site")
+
+    def test_site_never_masks_code_or_a_rename_out_of_code(self):
+        for path, expected in (("App/Sources/MferenceMac/main.swift", "full"),
+                               ("Scripts/tests/test_site_extra.py", "t0"),
+                               ("Sources/MferenceEngine/EngineHost.swift", "t0"),
+                               ("docs/assets/other.png", "full"),
+                               (".github/workflows/pages.yml", "full")):
+            with self.subTest(path=path):
+                self.assertEqual(scope(path, "site/index.html"), expected)
+                self.assertEqual(scope("site/index.html", path), expected)
 
     def test_markdown_inside_code_trees_is_code(self):
         self.assertEqual(scope("Tests/Mference/Core/Tokenization/Fixtures/x/README.md"), "full")
