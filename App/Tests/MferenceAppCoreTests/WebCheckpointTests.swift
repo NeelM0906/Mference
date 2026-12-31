@@ -20,7 +20,7 @@ import Testing
         #expect(outcome.sources.map(\.number) == [1])
         #expect(outcome.sources.first?.url == "https://oakline.example/sale")
         #expect(outcome.finish == "stop")
-        #expect(outcome.model == "Gemma 4")
+        #expect(outcome.model == "Mezzo")
         // The question went through the chat with the web tools offered.
         #expect(service.requests.first?.options.tools.map(\.name) == ["web_search"])
         #expect(service.requests.first?.turns.last?.content?.hasPrefix("Q?\n\n(Today is ") == true)

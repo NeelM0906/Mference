@@ -19,11 +19,11 @@ import Testing
 
     @Test func byFamilyHidesUnavailableFamilies() {
         let sections = ModelPickerGrouping.family.sections(for: AppModel.allCases)
-        #expect(sections.map(\.title) == ["Gemma", "MiniCPM", "Swift-Qwen", "Pico", "Muse"])
+        #expect(sections.map(\.title) == ["Mezzo", "MiniCPM", "Swift-Qwen", "Pico", "Alto"])
         #expect(sections.map(\.models) == [[.gemma4_12b], [.minicpm5_15b], [.swiftQwen4], [.k2Horizon_3_7b],
                                            [.museGlimmer30B]])
         let two = ModelPickerGrouping.family.sections(for: [.apple, .quick, .swiftQwen4, .gemma4_12b])
-        #expect(two.map(\.title) == ["Gemma", "Swift-Qwen"])
+        #expect(two.map(\.title) == ["Mezzo", "Swift-Qwen"])
         #expect(ModelPickerGrouping.family.sections(for: [.minicpm5_1b, .apple]).isEmpty)
     }
 

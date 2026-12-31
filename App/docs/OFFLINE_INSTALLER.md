@@ -1,6 +1,6 @@
 # Offline Mac installer
 
-The download is a single DMG for an Apple silicon Mac with macOS 26 or later and at least 16 GB of unified memory. Open **Install Mference**, review the destinations, choose **Install**, then **Open Mference**. The installer contains the app, Gemma 4 12B Mference R4 Q4_K_M and its F16 image projector. The two model files total 7,503,408,832 bytes. The app can start a local text chat without a second download, an account or a Mail or Calendar grant.
+The download is a single DMG for an Apple silicon Mac with macOS 26 or later and at least 16 GB of unified memory. Open **Install Mference**, review the destinations, choose **Install**, then **Open Mference**. The installer contains the app, Mezzo 12B (Gemma 4 R4, Q4_K_M) and its F16 image projector. The two model files total 7,503,408,832 bytes. The app can start a local text chat without a second download, an account or a Mail or Calendar grant.
 
 The current memory floor leaves room for the system, runtime and cache. The installer explains the limit on a smaller Mac. The standalone app can open there and explains why chat is limited. Qualifying a smaller-memory configuration requires its own device evidence.
 
@@ -46,9 +46,9 @@ Setup checks space for missing weights, the app archive, extraction and a 1 GiB 
 
 After a power loss, reopen the installer. Setup can reuse a completed copy in its private staging directory after checking file identity and hashing it again. Changed files and incomplete copies are left alone. Incomplete copies can occupy space until removed. Keep source files available locally and keep the disk image mounted until installation finishes.
 
-**Open Mference** checks that the installed bundle still matches the expected identity, version, signature and Gemma file pins. It asks macOS to open this location with running-app substitution disabled, then checks the returned app's identifier and location. If another instance has started, quit it and try again.
+**Open Mference** checks that the installed bundle still matches the expected identity, version, signature and Mezzo file pins. It asks macOS to open this location with running-app substitution disabled, then checks the returned app's identifier and location. If another instance has started, quit it and try again.
 
-If an existing model fails verification, check it in Settings › Models. Move the damaged file aside before retrying. Without the installer, the app can download the same two Gemma files after approval. The installer leaves conflicting user files in place. The installed app retains the model change notice and license texts under `Contents/Resources/Licenses`.
+If an existing model fails verification, check it in Settings › Models. Move the damaged file aside before retrying. Without the installer, the app can download the same two Mezzo files after approval. The installer leaves conflicting user files in place. The installed app retains the model change notice and license texts under `Contents/Resources/Licenses`.
 
 ## Qualification
 
@@ -59,7 +59,7 @@ MFERENCE_TEST_OFFLINE_DMG=1 python3 -B App/Scripts/tests/test_offline_installer.
 
 The disk-image test installs twice into the same disposable home. Each pass starts with a fresh read-only mount and verifies the app and both model receipts after ejection. The second pass must replace the app in place while reusing the original model and projector files. The synthetic fixtures use ad hoc signatures and tiny files that must stay out of the app's model list.
 
-To check a signed candidate or final DMG, keep its `INSTALLER.json` next to it and supply its absolute path. Allow space under `/private/tmp` for one model set, the installed app and a staged app update. After each ejection, the app's catalog reads the installed GGUF headers in the private home with a simulated 16 GiB memory limit. Only Gemma should be ready, with a positive context length and the matching image projector. This check never launches the app or runs a model.
+To check a signed candidate or final DMG, keep its `INSTALLER.json` next to it and supply its absolute path. Allow space under `/private/tmp` for one model set, the installed app and a staged app update. After each ejection, the app's catalog reads the installed GGUF headers in the private home with a simulated 16 GiB memory limit. Only Mezzo should be ready, with a positive context length and the matching image projector. This check never launches the app or runs a model.
 
 ```sh
 MFERENCE_TEST_OFFLINE_IMAGE="/absolute/path/to/the-signed-image.dmg" \

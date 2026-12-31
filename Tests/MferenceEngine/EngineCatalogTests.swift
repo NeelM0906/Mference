@@ -49,7 +49,9 @@ struct EngineCatalogTests {
             sixteenGiB, sixteenGiB, thirtyTwoGiB, eightGiB, thirtyTwoGiB,
         ]
         #expect(minimumMemory == expectedMinimumMemory)
-        #expect(EngineProductSlot.museGlimmer30B.displayName == "Muse-Glimmer 1.5 30B · Exact-QAD 2.5bpw")
+        #expect(EngineProductSlot.gemma4_12b.displayName == "Mezzo 12B")
+        #expect(EngineProductSlot.k2Horizon_3_7b.displayName == "Pico 3.7B")
+        #expect(EngineProductSlot.museGlimmer30B.displayName == "Alto 30B")
         for slot in EngineProductSlot.allCases {
             #expect(EngineProductSlot(modelID: slot.modelID) == slot)
         }

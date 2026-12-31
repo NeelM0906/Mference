@@ -134,7 +134,7 @@ public actor EngineService: EngineServicing {
     /// already in place. Any other reason passes through unchanged.
     static func unavailableReason(_ engineReason: String, for model: AppModel) -> String {
         if model == .gemma4_12b {
-            return UnusableInstall.prefix + "Gemma’s files are unavailable or failed verification. Check them in Settings > Models."
+            return UnusableInstall.prefix + "\(AppModel.gemma4_12b.name)’s files are unavailable or failed verification. Check them in Settings > Models."
         }
         if model.isCurrent, engineReason.hasPrefix("unreadable GGUF") {
             return UnusableInstall.prefix + "Keep the model files on this Mac and check them in Settings > Models."

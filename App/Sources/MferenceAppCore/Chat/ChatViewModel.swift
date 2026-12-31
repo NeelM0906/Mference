@@ -355,7 +355,7 @@ public final class ChatViewModel {
             }
             let fallback = empty ? "I couldn’t read any text in an attached image."
                 : "Only text recognized in images is available."
-            return "Gemma’s image support is missing. \(fallback) Download it in Settings > Models."
+            return "\(AppModel.gemma4_12b.name)’s image support is missing. \(fallback) Download it in Settings > Models."
         }
         set { selectionNote = newValue }
     }

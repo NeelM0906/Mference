@@ -8,7 +8,7 @@ import Testing
 @MainActor
 @Suite struct OnboardingViewTests {
     private func row(_ model: AppModel = .gemma4_12b, _ state: ModelEntryState) -> ModelEntry {
-        ModelEntry(id: model.modelID, productName: model.name, variantName: model.detail,
+        ModelEntry(id: model.modelID, productName: model.name, variantName: LiveModelLibraryModel.variantName(model),
                    summary: "", engineName: "", formatDetail: "", sizeBytes: 7_381_377_792,
                    isRecommended: model == .gemma4_12b, state: state, fit: .fits,
                    imageUnderstanding: model == .gemma4_12b
@@ -32,7 +32,7 @@ import Testing
         var completions = 0
         let view = OnboardingView(library: library, updates: updates) { completions += 1 }
         #expect(view.status.readyID == AppModel.gemma4_12b.modelID)
-        #expect(view.status.title.contains("Gemma 4 12B"))
+        #expect(view.status.title == "Mezzo · 12B is ready")
         #expect(view.finishTitle == "Start chatting")
         #expect(completions == 0)
         view.finish()
@@ -71,8 +71,8 @@ import Testing
         #expect(entry.id == AppModel.k2Horizon_3_7b.modelID)
         let confirmation = OnboardingView.downloadConfirmationTitle(for: entry)
         let approval = ModelLibraryView.approvalMessage(for: entry)
-        #expect(confirmation.contains("Pico") && !confirmation.contains("Gemma") && !confirmation.contains("Pareto"))
-        #expect(approval.hasPrefix("Pico downloads") && !approval.contains("Gemma") && !approval.contains("Pareto"))
+        #expect(confirmation.contains("Pico") && !confirmation.contains("Mezzo") && !confirmation.contains("Pareto"))
+        #expect(approval.hasPrefix("Pico downloads") && !approval.contains("Mezzo") && !approval.contains("Pareto"))
         #expect(view.finishTitle == "Open Mference")
 
         library.entries[1].state = .ready
@@ -83,7 +83,7 @@ import Testing
         #expect(library.defaultModelID == AppModel.k2Horizon_3_7b.modelID)
     }
 
-    @Test func eightGigabyteMacStatusesNeverClaimGemma() {
+    @Test func eightGigabyteMacStatusesNeverClaimMezzo() {
         let library = fixture(.notInstalled, memory: 8)
         library.entries.append(row(.k2Horizon_3_7b, .notInstalled))
         let view = OnboardingView(library: library, onFinish: {})
@@ -91,17 +91,17 @@ import Testing
         for state in [ModelEntryState.loading, .loadFailed("Failed"), .downloading(progress),
                       .paused(progress), .downloadFailed("Failed")] {
             library.entries[1].state = state
-            #expect(view.status.title.contains("Pico") && !view.status.title.contains("Gemma"))
-            #expect(!view.status.detail.contains("Gemma"))
+            #expect(view.status.title.contains("Pico") && !view.status.title.contains("Mezzo"))
+            #expect(!view.status.detail.contains("Mezzo"))
         }
         library.entries[1].state = .notInstalled
         library.machine.freeDiskBytes = 0
         #expect(view.status.title == "Make space for Pico" && view.status.detail.contains("Pico"))
-        #expect(!view.status.detail.contains("Gemma"))
+        #expect(!view.status.detail.contains("Mezzo"))
         library.machine.freeDiskBytes = 40_000_000_000
         library.entries[1].unusableReason = "Damaged file"
         #expect(view.status.title == "Pico needs attention" && view.status.detail.contains("Pico"))
-        #expect(!view.status.detail.contains("Gemma"))
+        #expect(!view.status.detail.contains("Mezzo"))
     }
 
     @Test func missingOrUnusableFilesSayWhatToDoWithoutStartingTransfers() {
@@ -173,7 +173,7 @@ import Testing
         library.entries[0].state = .ready
         #expect(view.status.readyID == AppModel.gemma4_12b.modelID)
         library.defaultModelID = AppModel.museGlimmer30B.modelID
-        #expect(view.status.readyID == AppModel.museGlimmer30B.modelID && view.status.title.contains("Muse"))
+        #expect(view.status.readyID == AppModel.museGlimmer30B.modelID && view.status.title.contains("Alto"))
         view.finish()
         #expect(library.defaultModelID == AppModel.museGlimmer30B.modelID)
         library.machine.physicalMemoryBytes = 24 << 30
@@ -182,8 +182,8 @@ import Testing
     }
 
     /// Someone who updated or downloaded the app without the offline
-    /// installer: Gemma is offered here, with the size of both its files.
-    @Test func aMacWithoutGemmaIsOfferedItsDownload() throws {
+    /// installer: Mezzo is offered here, with the size of both its files.
+    @Test func aMacWithoutMezzoIsOfferedItsDownload() throws {
         let library = fixture(.notInstalled)
         library.entries[0].imageUnderstanding?.state = .notInstalled
         library.entries.append(row(.minicpm5_15b, .notInstalled))
@@ -192,10 +192,11 @@ import Testing
         let both = ModelFormat.bytes(Int64(DownloadSource.gemma4_12b.sizeBytes + DownloadSource.gemmaImageUnderstanding.sizeBytes))
         #expect(view.status.readyID == nil)
         #expect(view.status.detail.contains(both))
-        #expect(view.downloadButtonTitle == "Download Gemma…")
-        #expect(view.downloadHelp == "Download Gemma, after you approve")
+        #expect(view.downloadButtonTitle == "Download Mezzo…")
+        #expect(view.downloadHelp == "Download Mezzo, after you approve")
         let entry = try #require(view.downloadEntry)
         #expect(entry.id == AppModel.gemma4_12b.modelID)
+        #expect(OnboardingView.downloadConfirmationTitle(for: entry) == "Download Mezzo · 12B?")
         #expect(ModelLibraryView.approvalMessage(for: entry).contains(both))
         #expect(library.downloads.isEmpty, "looking starts nothing")
         #expect(OnboardingView(library: library, downloadsAllowed: false, onFinish: {}).downloadEntry == nil)

@@ -119,7 +119,7 @@ import Testing
                                         size: CGSize(width: 760, height: 640))
         #expect(!chat.canSend)
         #expect(chat.model == .gemma4_12b)
-        #expect(ChatGreetingView.setupText(for: .gemma4_12b, state: .notInstalled).contains("Download it in Models"))
+        #expect(ChatGreetingView.setupText(for: .gemma4_12b, state: .notInstalled).contains("Download Mezzo in Models"))
         #expect(library.downloads.isEmpty && service.requests.isEmpty)
     }
 

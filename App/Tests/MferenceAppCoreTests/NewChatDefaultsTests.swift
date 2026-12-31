@@ -146,7 +146,7 @@ final class EndingStatusService: EngineServicing {
         for _ in 0..<500 where chat.model != .gemma4_12b { await Task.yield() }
         #expect(chat.model == .gemma4_12b, "falls back to the default once the list says Swift-Qwen4 is gone")
         let note = try #require(chat.modelNote)
-        #expect(note.contains("Swift-Qwen4") && note.contains("Gemma"))
+        #expect(note.contains("Swift-Qwen4") && note.contains("Mezzo"))
 
         chat.newChat()
         #expect(chat.model == .gemma4_12b)
@@ -174,7 +174,7 @@ final class EndingStatusService: EngineServicing {
     @Test func theNoteSaysWhyTheModelIsNotUsed() async throws {
         let apple = ChatViewModel.modelGoneNote(.apple, fallback: .gemma4_12b)
         #expect(!apple.contains("installed"))
-        #expect(apple.contains("Gemma"))
+        #expect(apple.contains("Mezzo"))
         #expect(ChatViewModel.modelGoneNote(.swiftQwen4, fallback: .gemma4_12b).contains("isn’t installed"))
 
         let reason = UnusableInstall.prefix + "the file is incomplete."

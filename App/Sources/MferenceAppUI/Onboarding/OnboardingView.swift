@@ -2,7 +2,7 @@ import MferenceAppCore
 import MferenceDesign
 import SwiftUI
 
-/// First run shows whether Gemma is on this Mac (the offline installer copies
+/// First run shows whether Mezzo is on this Mac (the offline installer copies
 /// it) and offers its download when it is not. A transfer starts only from the
 /// approval dialog. It never asks for access to user data.
 public struct OnboardingView: View {
@@ -48,11 +48,11 @@ public struct OnboardingView: View {
     }
 
     var downloadButtonTitle: String {
-        "Download \(status.downloadName ?? "Gemma")…"
+        "Download \(status.downloadName ?? AppModel.gemma4_12b.name)…"
     }
 
     var downloadHelp: String {
-        downloadsAllowed ? "Download \(status.downloadName ?? "Gemma"), after you approve" : "Offline mode is on."
+        downloadsAllowed ? "Download \(status.downloadName ?? AppModel.gemma4_12b.name), after you approve" : "Offline mode is on."
     }
 
     static func downloadConfirmationTitle(for entry: ModelEntry) -> String {
@@ -207,7 +207,7 @@ struct FirstRunStatus {
     var retryID: String?
     /// The missing model the person can download from here.
     var downloadID: String?
-    /// Short name for the download button and help text ("Gemma", "Pico").
+    /// Short name for the download button and help text ("Mezzo", "Pico").
     var downloadName: String?
     var progress: TransferProgress?
     var canReviewModels = false
@@ -220,8 +220,8 @@ struct FirstRunStatus {
                         detail: "This Mac has \(ModelFormat.memory(machine.physicalMemoryBytes)) of memory. Mference needs at least 8 GB to leave room for macOS and your other apps. You can still open Mference.",
                         symbol: "memorychip")
         }
-        let primaryName = primary == .gemma4_12b ? "Gemma 4 12B" : primary.name
-        let primaryShort = primary == .gemma4_12b ? "Gemma" : primary.name
+        let primaryName = primary == .gemma4_12b ? primary.shortName : primary.name
+        let primaryShort = primary.name
         // ModelLibrary always returns one row per product after discovery,
         // even on an empty Mac. The initial empty array is still loading.
         if entries.isEmpty {
@@ -296,10 +296,9 @@ struct FirstRunStatus {
 
     private static func ready(_ entry: ModelEntry) -> Self {
         let isGemma = entry.id == AppModel.gemma4_12b.modelID
-        let title = isGemma ? "Gemma 4 12B · Mference R4" : entry.title
         let image = entry.imageUnderstanding?.state
         let textOnly = isGemma && image != .ready && image != .loaded
-        return Self(title: "\(title) is ready",
+        return Self(title: "\(entry.title) is ready",
                     detail: textOnly
                         ? "You can chat with text. Add support for images in Settings › Models."
                         : "You can chat offline. Change models anytime in Settings › Models.",

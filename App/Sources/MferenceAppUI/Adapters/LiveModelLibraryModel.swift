@@ -195,11 +195,11 @@ public final class LiveModelLibraryModel: ModelLibraryModel {
 
     static func formatDetail(_ model: AppModel) -> String {
         switch model {
-        case .gemma4_12b: "Mference v2 R4 · Q4_K_M"
+        case .gemma4_12b: "Google Gemma 4 12B · Q4_K_M"
         case .swiftQwen4: "Swift IQ2_S, two files"
         case .minicpm5_15b: "bartowski imatrix Q4_K_M"
         case .k2Horizon_3_7b: "IFM K2-Horizon 3.7B · Q5_K_M"
-        case .museGlimmer30B: "Meta Muse Glimmer 1.5 30B · Exact-QAD 2.5 bpw"
+        case .museGlimmer30B: "Meta Muse Glimmer 1.5 30B · 2.5 bpw"
         default: ""
         }
     }

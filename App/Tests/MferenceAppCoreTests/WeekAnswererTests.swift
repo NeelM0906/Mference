@@ -178,9 +178,9 @@ import Testing
         let context = Self.context()
         let chip = WeekAnswerer.answer(.freeFor(minutes: 120), context: context)
         let lookup = WeekAnswer(question: "When is the contract call?", sentence: "Friday 1 to 1:30 PM.",
-                                rows: [try #require(context.fact("E8"))], source: .model(label: "Gemma 4 12B"),
+                                rows: [try #require(context.fact("E8"))], source: .model(label: "Mezzo 12B"),
                                 record: .lookup(answer: "Friday 1 to 1:30 PM.", refs: [try #require(context.fact("E8"))]))
-        let prose = WeekAnswer(question: "hello?", sentence: "Hi there.", rows: [], source: .model(label: "Gemma 4 12B"),
+        let prose = WeekAnswer(question: "hello?", sentence: "Hi there.", rows: [], source: .model(label: "Mezzo 12B"),
                                record: .prose)
         let turns = WeekAnswerer.turns("only mornings", context: context, history: [chip, prose, lookup])
         #expect(turns.map(\.role) == [.system, .user, .assistant, .user, .assistant, .user])
@@ -374,7 +374,7 @@ import Testing
 
     @Test func withNothingResidentGemmaIsPreferredAndAppleIsNeverPicked() async {
         let engine = Self.engine(status: .empty)
-        #expect(await WeekModelPicker(engine: engine).pick()?.label == "Gemma 4 12B")
+        #expect(await WeekModelPicker(engine: engine).pick()?.label == "Mezzo 12B")
         let noGemma = Self.engine(status: .empty, gemmaInstalled: false)
         #expect(await WeekModelPicker(engine: noGemma).pick()?.label == "MiniCPM5 15B")
         let onlySwift = ScriptedEngineService(options: [.init(model: .swiftQwen4, availability: .ready)])

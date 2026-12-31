@@ -89,7 +89,7 @@ public struct FoundationChatModel: AppleChatModeling {
             try await tokens(in: entries(for: plan, includingPrompt: true), model: model)
         }) else {
             throw EngineServiceError.requestTooLarge(
-                "Apple’s model reads about \(AppleModelLabels.current.contextLabel) tokens at once. Try Gemma 4 12B.")
+                "Apple’s model reads about \(AppleModelLabels.current.contextLabel) tokens at once. Try \(AppModel.gemma4_12b.shortName).")
         }
         let promptTokens = try await tokens(in: entries(for: plan, includingPrompt: true), model: model)
         continuation.yield(.prepared(promptTokens: promptTokens, window: model.contextSize))
@@ -190,7 +190,7 @@ public struct FoundationChatModel: AppleChatModeling {
         }
         if let error = error as? LanguageModelSession.GenerationError {
             if case .exceededContextWindowSize = error {
-                return EngineServiceError.requestTooLarge("Apple’s model reads about \(AppleModelLabels.current.contextLabel) tokens at once. Try Gemma 4 12B.")
+                return EngineServiceError.requestTooLarge("Apple’s model reads about \(AppleModelLabels.current.contextLabel) tokens at once. Try \(AppModel.gemma4_12b.shortName).")
             }
             return FoundationTextModel.map(error)
         }

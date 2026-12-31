@@ -626,7 +626,7 @@ final class GatedEngine: EngineServicing, @unchecked Sendable {
         await model.writeDraft()
         #expect(model.draftState == .ready)
         #expect(model.draft == "Hi Priya, 11 works. See you Wednesday!")
-        #expect(model.draftModelLabel == "Gemma 4 12B")
+        #expect(model.draftModelLabel == "Mezzo 12B")
         #expect(await sender.sent.isEmpty)
 
         model.draft = "Hi Priya, 11 works."
