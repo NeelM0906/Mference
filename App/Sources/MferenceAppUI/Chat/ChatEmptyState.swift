@@ -49,11 +49,19 @@ struct ChatGreetingView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(ScreenModels.self) private var screens: ScreenModels?
 
+    private var name: String {
+        #if DEBUG
+        // A recorded fixture run must not show the Mac user's name.
+        if model.service is ScriptedEngineService { return "" }
+        #endif
+        return NSFullUserName().split(separator: " ").first.map(String.init) ?? ""
+    }
+
     var body: some View {
         let date = model.now()
         let hour = Calendar.current.component(.hour, from: date)
         let salutation = hour < 5 || hour >= 17 ? "Good evening" : hour < 12 ? "Good morning" : "Good afternoon"
-        let name = NSFullUserName().split(separator: " ").first.map(String.init) ?? ""
+        let name = self.name
         VStack(alignment: .leading, spacing: MFSpacing.s) {
             Label(date.formatted(.dateTime.weekday(.wide).month(.wide).day()),
                   systemImage: scheme == .dark ? "moon.stars" : "sun.max")

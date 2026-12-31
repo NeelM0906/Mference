@@ -241,8 +241,18 @@ launch the signed app. Keep the checkout in place while testing because
 the bundle points to its fixture and isolated home. Use synthetic data only.
 The service records the screen and posts a summary on the PR.
 
-Check which flows actually ran on the latest commit. For a missing flow,
-a Mac timeout or a missing replay, post a **new** comment with a specific
+A missing replay is inconclusive even when GitHub shows a green rollup.
+Open **Review activity** and the recording for the same commit. If the error
+recurs, keep the review and sandbox IDs for Offstage support. The repository
+configuration does not control recording retention.
+
+For Chat, the **CI** workflow also saves a `chat-screens-<sha>` artifact
+for seven days on PRs that run the Mac app suite. The numbered PNGs show the
+draft, scripted reply and fresh chat. The test checks the answer and reset
+in the app runtime using fake services. It renders the chat view directly.
+Only the hosted review exercises the sidebar, keyboard and desktop.
+
+For a missing flow or a Mac timeout, post a **new** comment with a specific
 check, for example
 
 ```text

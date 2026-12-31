@@ -130,8 +130,22 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: *swiftpm
       - name: Run the Mac app tests with fake services
+        id: app-tests
         timeout-minutes: 40
+        env:
+          MFERENCE_SNAPSHOT_DIR: ${{ runner.temp }}/app-snapshots
         run: Scripts/test.sh -j 4 --package-path App --disable-automatic-resolution
+      - name: Save the scripted chat screens even if a test failed
+        if: "!cancelled() && github.event_name == 'pull_request' && steps.app-tests.outcome != 'skipped'"
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: chat-screens-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/app-snapshots/chat-01-draft.png
+            ${{ runner.temp }}/app-snapshots/chat-02-reply.png
+            ${{ runner.temp }}/app-snapshots/chat-03-fresh.png
+          retention-days: 7
+          if-no-files-found: error
       # The DMG test invokes OfflineImageInstallTests twice. Reuse the
       # debug test build here before switching to the harness build.
       - name: Check the Mac scripts and round-trip an ad hoc fixture DMG
