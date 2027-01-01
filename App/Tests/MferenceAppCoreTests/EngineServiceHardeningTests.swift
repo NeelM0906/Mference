@@ -98,9 +98,15 @@ final class HostCounter: Sendable {
 /// subscription; returns it, or nil on timeout.
 func waitForStatus(_ service: EngineService,
                    _ predicate: @escaping @Sendable (EngineServiceStatus) -> Bool) async -> EngineServiceStatus? {
+    await waitForStatus(in: service.statusUpdates(), predicate)
+}
+
+/// The same on a subscription the test already has.
+func waitForStatus(in updates: AsyncStream<EngineServiceStatus>,
+                   _ predicate: @escaping @Sendable (EngineServiceStatus) -> Bool) async -> EngineServiceStatus? {
     await withTaskGroup(of: EngineServiceStatus?.self) { group in
         group.addTask {
-            for await status in service.statusUpdates() where predicate(status) { return status }
+            for await status in updates where predicate(status) { return status }
             return nil
         }
         group.addTask {
@@ -111,6 +117,17 @@ func waitForStatus(_ service: EngineService,
         group.cancelAll()
         return first
     }
+}
+
+/// The status once a request waits its turn. The host tells subscribers of a
+/// waiter just before it counts it and publishes nothing after, so one who
+/// subscribes in between never hears of it. This reads the count itself, which
+/// stays until the test lets the request ahead finish.
+func statusOnceQueued(_ service: EngineService) async throws -> EngineServiceStatus {
+    await waitUntil("a request to wait its turn") { service.status.queuedRequests == 1 }
+    let status = service.status
+    try #require(status.queuedRequests == 1)
+    return status
 }
 
 func collect(_ stream: GenerationStream) async throws -> [GenerationUpdate] {
@@ -245,13 +262,16 @@ private extension EngineService {
         let held = FakeEngineScript(events: [.content("a"), .content("b")], holdAfterEvents: 1,
                                     holdReached: reached, holdGate: gate)
         let harness = Harness(scripts: [AppModel.gemma4_12b.modelID: held])
+        defer { gate.open() }
         let first = Task { try await collect(harness.service.generate(model: .gemma4_12b, turns: hello,
                                                                       options: GenerationOptions())) }
         try await reached.wait()
+        let updates = harness.service.statusUpdates()
         let second = Task { try await collect(harness.service.generate(model: .gemma4_12b, turns: hello,
                                                                        options: GenerationOptions())) }
-        let queued = await waitForStatus(harness.service) { $0.queuedRequests == 1 }
-        #expect(queued?.isGenerating == true)
+        #expect(try await statusOnceQueued(harness.service).isGenerating)
+        let told = await waitForStatus(in: updates) { $0.queuedRequests == 1 }
+        #expect(told?.isGenerating == true, "a subscriber hears that a request waits")
         gate.open()
         let a = try await first.value
         let b = try await second.value
@@ -448,6 +468,7 @@ private extension EngineService {
             scripts[target.modelID] = FakeEngineScript(loadError: LlamaBackendError.memoryUnavailable)
         }
         let harness = Harness(scripts: scripts, discovery: discovery, physicalMemory: gib << 30)
+        defer { gate.open() }
         let current = Task {
             try await collect(harness.service.generate(model: .gemma4_12b, turns: hello, options: GenerationOptions()))
         }
@@ -455,8 +476,7 @@ private extension EngineService {
         let next = Task {
             try await collect(harness.service.generate(model: target, turns: hello, options: GenerationOptions()))
         }
-        let queued = await waitForStatus(harness.service) { $0.queuedRequests == 1 }
-        #expect(queued?.residentModel == .gemma4_12b)
+        #expect(try await statusOnceQueued(harness.service).residentModel == .gemma4_12b)
         discovery.remove(removeTarget ? target : unrelated)
         await harness.service.refreshCatalog()
         gate.open()
