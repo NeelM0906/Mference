@@ -33,16 +33,18 @@ mkdir -p "$temporary"
 TIMEFORMAT=%3R
 seconds=$({ time "${clang}-cache" "$clang" -Rcompile-job-cache "$@" 2>"$messages"; } 2>&1)
 status=$?
-outcome=
+outcome= diagnostics=()
 while IFS= read -r line; do
   case "$line" in
     *'compile job cache hit for'*) outcome=hit ;;
     *'compile job cache miss for'*) outcome=miss ;;
-    *) if [[ "$status" -eq 0 ]]; then printf '%s\n' "$line" >&2; fi ;;
+    'warning: caching disabled because '* | 'remark: compile job cache skipped for '*)
+      outcome=plain ;;
+    *) diagnostics+=("$line") ;;
   esac
 done <"$messages"
 
-if [[ "$status" -ne 0 || -z "$outcome" ]]; then
+if [[ "$status" -ne 0 || -z "$outcome" || ! -f "$object" ]]; then
   # The cache failed, or the code has an error and fails here too. With some
   # damaged stores the launcher exits with 0 but writes no object, and then it
   # reports neither a hit nor a miss.
@@ -51,6 +53,8 @@ if [[ "$status" -ne 0 || -z "$outcome" ]]; then
   echo "warning: clang-cache failed ($status) for $source: $(grep -am1 'error: ' "$messages")" >&2
   exit 0
 fi
+# Only replay diagnostics from the compilation that supplied the object.
+if [[ ${#diagnostics[@]} -gt 0 ]]; then printf '%s\n' "${diagnostics[@]}" >&2; fi
 log "$outcome" "$seconds"
 
 if [[ "$outcome" == hit && "$checked" == *"|$source|"* ]]; then

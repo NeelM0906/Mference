@@ -35,7 +35,14 @@ if grep -q '#warning' "$in"; then echo "$in:1:2: warning: careful" >&2; fi
 LAUNCHER = r'''#!/bin/bash
 echo "launcher $LLVM_CACHE_CAS_PATH" >>"$(dirname "$0")/calls"
 for a in "$@"; do
-  case "$a" in *.cpp) in=$a ;; esac
+  case "$a" in
+    *.cpp) in=$a ;;
+    -fcxx-modules)
+      if [[ "$LLVM_CACHE_WARNINGS" == 1 ]]; then
+        echo "warning: caching disabled because -fmodules is enabled [-Wclang-cache]" >&2
+      fi
+      exec "$@" ;;
+  esac
   case "$p" in -o) out=$a ;; -MF) deps=$a ;; esac
   p=$a
 done
@@ -131,6 +138,14 @@ class WrapperTests(Case):
         self.assertEqual(done.returncode, 0)
         self.assertRegex(done.stderr, r"\A\S.*warning: careful\n\Z")
 
+    def test_a_source_the_launcher_declines_compiles_only_once(self):
+        done = self.compile(self.source("modules.cpp", "#warning\n"), "-fmodules", "-fcxx-modules",
+                            env={"PATH": "/usr/bin:/bin"})
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(self.calls(), ["launcher", "clang"])
+        self.assertEqual(self.outcomes(), ["plain"])
+        self.assertRegex(done.stderr, r"\A\S.*warning: careful\n\Z")
+
     def test_an_unusable_store_compiles_plainly(self):
         (self.work / "store").write_text("not a directory")
         self.assertEqual(self.compile(self.one).returncode, 0)
@@ -143,7 +158,7 @@ class WrapperTests(Case):
         self.assertEqual(done.returncode, 0)
         self.assertIn("int one;", pathlib.Path(f"{self.one}.o").read_text())
         self.assertEqual(self.outcomes(), ["fallback"])
-        self.assertRegex(done.stderr, "warning: clang-cache failed .*: fatal error: missing object")
+        self.assertRegex(done.stderr, r"\Awarning: clang-cache failed .*: fatal error: missing object\n\Z")
 
     def test_a_compile_error_still_fails_with_one_message(self):
         done = self.compile(self.source("broken.cpp", "#error\n"))

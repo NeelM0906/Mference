@@ -54,7 +54,8 @@ def install(work, clang, checked, store=None):
     shutil.copy(HERE / "native-cc.sh", work / "bin/clang")
     values = {"clang": clang, "work": work, "checked": f"|{'|'.join(map(str, checked))}|"}
     # The launcher's other object format rewrites debug information and is slower.
-    exported = {"LLVM_CACHE_CAS_PATH": store or work / "store", "CLANG_CACHE_DISABLE_MCCAS": 1}
+    exported = {"LLVM_CACHE_CAS_PATH": store or work / "store", "CLANG_CACHE_DISABLE_MCCAS": 1,
+                "LLVM_CACHE_WARNINGS": 1}  # Distinguish intentional skips from a broken launcher.
     (work / "bin/settings").write_text(
         "".join(f"{name}={shlex.quote(str(value))}\n" for name, value in values.items())
         + "".join(f"export {name}={shlex.quote(str(value))}\n" for name, value in exported.items()))
