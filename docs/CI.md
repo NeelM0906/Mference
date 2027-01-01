@@ -14,38 +14,47 @@ downloaded or installed. SwiftPM takes its C compiler from `CC`, and CI points
   from. Never `.build`, Swift modules or test results. C and Objective-C files
   use Clang modules, which the launcher does not cache, so they always compile.
 - **When an object is reused:** only when the compiler, the whole command line
-  and the contents of every file it reads are the same. Each run also compiles
-  three reused objects again and fails the build if code or data differ.
+  and the contents of every file it reads are the same. Each run also picks
+  three files at random. Where their objects were reused, it compiles them
+  again and fails the build if code or data differ. A cold run checks none, and
+  a partly warm one may check fewer than three.
 - **Which store is restored:** the key names the job, architecture, compiler,
   SDK, checkout path and native sources. A pull request without an exact match
-  starts from the newest store of the same toolchain.
+  starts from the newest store of the same toolchain. When nothing is restored
+  the build is cold: it compiles every file and fills a fresh store, which can
+  then be uploaded.
 - **Who can write it:** GitHub shows a store saved by a pull request only to
   that pull request. `main` reads only stores that `main` saved.
 - **How large it gets:** one build fills about 0.6 GB, or 0.1 GB archived. A
-  store over 1 GB is not saved, and `main` starts every new one empty.
+  store over 1 GB is not uploaded, and `main` starts every new one empty.
 - **What never uses it:** the release app build and source releases.
 
-If Xcode has no working `clang-cache`, the store does not restore, or a cached
-compilation fails, plain `clang` compiles the file as it does without the cache.
+Without a working `clang-cache`, `CC` stays empty and the build is the one CI
+ran before. When a single cached compilation fails, the wrapper runs plain
+`clang` for that file.
 
 ## Check it on a hosted runner
 
 The summary of each Mac job has a *Native compilation cache* table. Its first
 line, such as "SwiftPM compiled 347 of 347 llama.cpp C++ files through
-`/Users/runner/work/_temp/native-cache/bin/clang`", counts what the wrapper
-itself logged, so it shows which compiler ran. Zero files means that SwiftPM
-ignored `CC`, and the job carries a warning.
+`<runner temp>/native-cache/bin/clang`", counts what the wrapper itself logged,
+so it shows which compiler ran. Zero files means that SwiftPM ignored `CC`, and
+the job carries a warning. *Check the native compiler cache* logs the `clang`
+that the wrapper runs.
 
 To see the commands, add a step after the tests. SwiftPM's native build system,
 the default in Swift 6.3, writes them to `debug.yaml`:
 
 ```bash
-grep -c 'args: \["/Users/runner/work/_temp/native-cache/bin/clang"' App/.build/debug.yaml
+grep -c "args: \[\"$RUNNER_TEMP/native-cache/bin/clang\"" App/.build/debug.yaml
 ```
+
+The table says whether a store is *eligible for upload*. The log of *Save native
+compilations* says whether the upload succeeded.
 
 ## Measure it
 
-The first run for new native sources is cold and saves the store. Run all jobs
+The first run for new native sources is cold and uploads its store. Run all jobs
 again on the same commit for a warm one. Compare the table's compiler seconds and
 the `Build complete!` time in each test step. Runners vary, so compare several
 runs before claiming a speedup.

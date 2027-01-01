@@ -3,9 +3,9 @@
 
 `prepare` names the store to restore. `open` proves that this Xcode's
 clang-cache works and installs native-cc.sh over the store. `report` says what
-the build reused and whether the store may be saved. When anything is missing
-they say why and set no output, so SwiftPM compiles everything as it does
-without them.
+the build reused and whether the store may be uploaded; the save step that
+follows logs the upload itself. When anything is missing they say why and set no
+output, so SwiftPM compiles everything as it does without them.
 """
 import hashlib
 import os
@@ -24,7 +24,7 @@ NATIVE = "Sources/LlamaCpp"
 # The largest store to save, before compression. One debug build fills 0.6 GB,
 # and its archive is about 0.1 GB.
 LIMIT = 1 << 30
-# Reused objects each run compiles again and compares.
+# Files each run compiles again and compares, where their object was reused.
 CHECKED = 3
 
 
@@ -136,17 +136,17 @@ def report():
     canary = compile_canary(work)
     size = sum(file.stat().st_size for file in (work / "store").rglob("*") if file.is_file())
     if restored == key:
-        kept = "already saved under this key"
+        kept = "already stored under this key"
     elif compiled != sources:
-        kept = "not saved: the build did not compile every native file through the cache"
+        kept = "not uploaded: the build did not compile every native file through the cache"
     elif files["fallback"] or files["mismatch"]:
-        kept = "not saved: the cache failed during the build"
+        kept = "not uploaded: the cache failed during the build"
     elif not files["miss"]:
-        kept = "not saved: nothing new"
+        kept = "not uploaded: nothing new"
     elif canary[-1:] != ["hit"] or size > LIMIT:
-        kept = f"not saved: over the {LIMIT / 1e6:.0f} MB limit"
+        kept = f"not uploaded: over the {LIMIT / 1e6:.0f} MB limit"
     else:
-        kept = "saved"
+        kept = "eligible for upload"
         set_outputs(save="true")
     clang = run(work / "bin/clang", "--version").splitlines()[0]
     lines = [
