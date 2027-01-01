@@ -24,8 +24,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Website and documentation changes use Linux. Code retains both Mac jobs.
-  # Source release validation always exercises the complete suite.
+  # Website and documentation changes use Linux. Everything else runs both Mac
+  # jobs, as does every event without a diff, such as a source release.
   changes:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
@@ -37,8 +37,8 @@ jobs:
         with:
           # Both PR and push comparisons need the previous commit.
           fetch-depth: 0
-      - name: Test the scope classifier
-        run: python3 .github/scripts/test_ci_scope.py
+      - name: Test the CI scripts
+        run: python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
       - name: Classify changed paths
         id: scope
         env:
@@ -58,16 +58,13 @@ jobs:
           if [[ -n "$range" && -n "$BASE" && -n "$HEAD" ]] &&
              files=$(git diff --name-only --no-renames "$range" --) && [[ -n "$files" ]]; then
             scope=$(printf '%s\n' "$files" | bash .github/scripts/ci-scope.sh)
-            if [[ "$EVENT" == push && "$scope" == full ]]; then
-              scope=t0
-            fi
           fi
           echo "event=$EVENT scope=$scope"
           echo "scope=$scope" >> "$GITHUB_OUTPUT"
 
   test:
     needs: changes
-    if: needs.changes.outputs.scope == 't0' || needs.changes.outputs.scope == 'full'
+    if: needs.changes.outputs.scope == 'full'
     # Use the shorter engine job for the release build and packaging.
     # The other Mac can run the debug app suite at the same time.
     timeout-minutes: 60
@@ -88,20 +85,9 @@ jobs:
           key: swiftpm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Package.resolved', 'App/Package.resolved') }}
       - name: Report toolchain
         run: swift --version
-      - name: Run serial tests (${{ needs.changes.outputs.scope }})
+      - name: Run serial tests
         timeout-minutes: 25
-        env:
-          SCOPE: ${{ needs.changes.outputs.scope }}
-        run: |
-          if [ "$SCOPE" = t0 ]; then
-            Scripts/test.sh --skip '^MferenceTestsCore\.'
-            # The one MferenceTestsCore suite that reads the whole Sources/
-            # tree (no Metal device outside MetalContext), so it applies to
-            # engine and server code too.
-            Scripts/test.sh --skip-build --filter '^MferenceTestsCore\.MetalContextDeviceCreationTests'
-          else
-            Scripts/test.sh
-          fi
+        run: Scripts/test.sh
       - name: Check scripts without model downloads
         timeout-minutes: 5
         run: python3 -B -m unittest discover -s Scripts/tests -p 'test_*.py'
@@ -120,7 +106,7 @@ jobs:
 
   application:
     needs: changes
-    if: needs.changes.outputs.scope == 't0' || needs.changes.outputs.scope == 'full'
+    if: needs.changes.outputs.scope == 'full'
     runs-on: macos-26
     timeout-minutes: 55
     steps:
@@ -160,3 +146,26 @@ jobs:
         run: LANG=en_US.UTF-8 ruby Scripts/check_markdown_links.rb
       - name: Check distributable source archive
         run: python3 Scripts/check_source_archive.py
+
+  # The one check to require on main. It runs after every outcome because
+  # GitHub counts a skipped required check as passed. Only a run that compared
+  # a whole pull request with main may use that name: a push checks just its own
+  # commits, and a stacked pull request compares with another branch.
+  result:
+    name: >-
+      ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && 'CI result'
+      || format('CI result ({0})', github.event.pull_request.base.ref || github.event_name) }}
+    if: ${{ always() }}
+    needs: [changes, test, application, docs]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: .github/scripts
+      - name: Require every job this change needs
+        env:
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 -B .github/scripts/ci_result.py
