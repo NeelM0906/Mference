@@ -228,6 +228,14 @@ class CommandTests(Case):
             log.write("fallback\t0\tone.cpp\n")
         self.assertEqual(self.command("report")[0], {})
 
+    def test_a_store_that_cannot_be_closed_is_not_saved(self):
+        self.start()
+        self.build()
+        (self.tools / "clang-cache").write_text("#!/bin/bash\nexit 1\n")
+        outputs, printed = self.command("report")
+        self.assertEqual(outputs, {})
+        self.assertIn("not uploaded: the cache failed", printed)
+
     def test_a_build_that_ignored_cc_is_reported(self):
         self.start()
         outputs, printed = self.command("report")

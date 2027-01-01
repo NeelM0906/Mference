@@ -139,11 +139,11 @@ def report():
         kept = "already stored under this key"
     elif compiled != sources:
         kept = "not uploaded: the build did not compile every native file through the cache"
-    elif files["fallback"] or files["mismatch"]:
-        kept = "not uploaded: the cache failed during the build"
+    elif files["fallback"] or files["mismatch"] or canary[-1:] != ["hit"]:
+        kept = "not uploaded: the cache failed at least once"
     elif not files["miss"]:
         kept = "not uploaded: nothing new"
-    elif canary[-1:] != ["hit"] or size > LIMIT:
+    elif size > LIMIT:
         kept = f"not uploaded: over the {LIMIT / 1e6:.0f} MB limit"
     else:
         kept = "eligible for upload"
