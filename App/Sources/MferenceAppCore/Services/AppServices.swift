@@ -426,7 +426,7 @@ public final class AppServices {
     nonisolated static func previewSize(_ model: AppModel) -> UInt64 {
         switch model {
         case .gemma4_12b: ProductWeights.gemmaR4.sizeBytes
-        case .swiftQwen4: ProductWeights.swiftQwen4.sizeBytes + ProductWeights.swiftQwen4Table.sizeBytes
+        case .swiftQwen4: ProductWeights.swiftQwen4.sizeBytes + ProductWeights.swiftQwen4CompactTable.sizeBytes
         case .minicpm5_15b: ProductWeights.miniCPM15.sizeBytes
         case .k2Horizon_3_7b: ProductWeights.k2HorizonPareto.sizeBytes
         case .museGlimmer30B: ProductWeights.museGlimmerExactQAD.sizeBytes

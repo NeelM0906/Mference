@@ -42,7 +42,7 @@ public enum ModelImportError: Error, Sendable, Hashable, LocalizedError {
 ///
 /// The file must be a GGUF whose size and SHA-256 match one of the pinned
 /// product files (a GGUF model's file, or another part of a split one such as
-/// Qwen4's), so the engine never sees a file Mference
+/// either of Swift-Qwen4's tables), so the engine never sees a file Mference
 /// did not validate. It is copied into the destination (the app passes
 /// `~/llm-models/gguf`; tests pass a temporary directory) under the product
 /// file name: first to a temporary name in that directory, where the copy
@@ -127,7 +127,7 @@ public struct ModelFileImporter: Sendable {
             // Already there and identical: nothing to publish.
             if (try? Self.size(of: final)) == size, (try? Self.sha256(of: final, length: size)) == digest {
                 if let split = sources.first(where: { item in
-                    item.model == source.model && item.parts.contains { $0.localFileName == source.localFileName && $0.sha256 == digest }
+                    item.model == source.model && item.knownParts.contains { $0.localFileName == source.localFileName && $0.sha256 == digest }
                 }) {
                     try DownloadManager.adoptImportedCompanion(final, from: split, in: destination)
                 }
@@ -158,7 +158,7 @@ public struct ModelFileImporter: Sendable {
         sources.flatMap { source in
             [PinnedFile(model: source.model, localFileName: source.localFileName, sizeBytes: source.sizeBytes,
                         sha256: source.sha256)]
-                + source.parts.map {
+                + source.knownParts.map {
                     PinnedFile(model: source.model, localFileName: $0.localFileName, sizeBytes: $0.sizeBytes,
                                sha256: $0.sha256)
                 }

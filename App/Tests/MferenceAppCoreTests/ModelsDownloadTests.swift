@@ -823,8 +823,10 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
             #expect(DownloadSource.isAllowed(host: source.url.host(), allowedHosts: DownloadSource.allowedHosts))
             // The engine lists the downloaded file under the same model.
             #expect(EngineCatalogDiscovery.productGGUFFiles[source.localFileName]?.modelID == source.model.modelID)
-            for part in source.parts {
-                #expect(part.url.path().contains("/\(source.repository)/resolve/\(source.revision)/"))
+            for part in source.knownParts {
+                // A part can come from its own repository, at a full commit.
+                #expect(part.url.scheme == "https" && part.url.host() == "huggingface.co")
+                #expect(part.url.path().contains(/\/resolve\/[0-9a-f]{40}\//))
                 #expect(part.sha256.count == 64)
                 #expect(part.url.path().hasSuffix("/" + part.localFileName))
             }
@@ -867,8 +869,10 @@ func manager(_ sources: [DownloadSource], destination: URL, offline: Bool = fals
         #expect(eight.verdict(for: .swiftQwen4, sizeBytes: swift) == .tooLarge)
         let thirtyTwo = MemoryFit(physicalMemory: 32 << 30)
         #expect(thirtyTwo.verdict(for: .gemma4_12b, sizeBytes: gemma) == .fits)
-        // The table contributes to disk use. It is mapped on demand.
-        #expect(thirtyTwo.estimatedResidentBytes(.swiftQwen4, sizeBytes: swift) < swift)
+        // The 32K context and scratch space can exceed the compact table.
+        // The estimate charges those buffers plus the shared main file.
+        #expect(thirtyTwo.estimatedResidentBytes(.swiftQwen4, sizeBytes: swift)
+                == ProductWeights.swiftQwen4.sizeBytes + (3_440 << 20))
         #expect(thirtyTwo.verdict(for: .swiftQwen4, sizeBytes: swift) == .fits)
         #expect(thirtyTwo.memoryText == "32 GB")
     }

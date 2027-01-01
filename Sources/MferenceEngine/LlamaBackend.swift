@@ -148,9 +148,7 @@ public struct LlamaBackend: EngineBackend {
         // Map the file, never read it into process memory; no mlock.
         modelParams.load_mode = LLAMA_LOAD_MODE_MMAP
         modelParams.load_mtp = wantsDraft
-        guard let modelPointer = llama_model_load_from_file(descriptor.location.path, modelParams) else {
-            throw LlamaBackendError.modelLoadFailed(descriptor.location.path)
-        }
+        let modelPointer = try Self.openModel(descriptor, params: modelParams)
         let handle = LlamaModelHandle(modelPointer)
         if descriptor.product == .gemma4_12b {
             guard llama_model_n_swa(modelPointer) == LlamaKVCapacity.gemmaWindow,
@@ -236,6 +234,30 @@ public struct LlamaBackend: EngineBackend {
                           cacheMode: options.promptCacheMode, cacheBytes: options.promptCacheBytes,
                           projector: projector, projectorUsesGPU: modelParams.n_gpu_layers != 0,
                           growth: growth, checkpoint: slot, checkpointLimit: checkpointLimit)
+    }
+
+    /// Opens the descriptor's weights. Every model is opened by its first file,
+    /// with llama.cpp's default lazy policy. Swift-Qwen4 with its compact table
+    /// is opened from both paths, and the table is always read on demand: the
+    /// default policy reads a table of 4 GiB or less up front. The loaders are
+    /// parameters so tests can check the request without a model.
+    static func openModel(
+        _ descriptor: EngineModelDescriptor, params: llama_model_params,
+        fromFile: (String, llama_model_params) -> OpaquePointer? = { llama_model_load_from_file($0, $1) },
+        fromSplits: ([String], llama_model_params) -> OpaquePointer? = { SwiftCompactTable.load($0, $1) }
+    ) throws -> OpaquePointer {
+        let main = descriptor.location.path
+        let model: OpaquePointer?
+        if let table = SwiftCompactTable.url(for: descriptor) {
+            try SwiftCompactTable.validate(table)
+            var params = params
+            params.lazy_mode = LLAMA_LAZY_MODE_ON
+            model = fromSplits([main, table.path], params)
+        } else {
+            model = fromFile(main, params)
+        }
+        guard let model else { throw LlamaBackendError.modelLoadFailed(main) }
+        return model
     }
 
     /// Keep target and draft parameters identical across initial loads and growth.

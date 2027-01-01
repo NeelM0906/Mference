@@ -110,8 +110,9 @@ struct EngineCatalogDiscoveryTests {
                                                           fileSystem: disk, physicalMemory: Self.roomy)
             #expect(catalog.models.map(\.id) == (served ? ["swift-qwen4-35b-a3b-iq2_s"] : []), "\(files)")
             if files == [first] {
-                #expect(catalog.unavailableReason(for: "swift-qwen4-35b-a3b-iq2_s")
-                    == "incomplete split GGUF: Swift-Qwen4-35B-A3B-IQ2_S-00002-of-00002.gguf is missing")
+                let reason = catalog.unavailableReason(for: "swift-qwen4-35b-a3b-iq2_s")
+                #expect(reason?.contains(Self.swiftTable.lastPathComponent) == true)
+                #expect(reason?.contains(ProductWeights.swiftQwen4CompactTable.fileName) == true)
             }
             if files == [second] { #expect(catalog.skipped.isEmpty) }
         }

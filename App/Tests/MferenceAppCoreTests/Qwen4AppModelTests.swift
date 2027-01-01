@@ -7,8 +7,11 @@ import Testing
 /// These checks use the app's pinned sources, fake catalogs and simulated RAM.
 @Suite struct Qwen4AppModelTests {
     static let reason32 = "Needs a Mac with 32 GB of memory or more."
-    /// Both IQ2_S parts on disk (14,020,075,488 + 11,520,258,240 bytes).
-    static let installSize: UInt64 = 25_540_333_728
+    /// A new install: the main file and the compact table
+    /// (14,020,075,488 + 2,880,064,704 bytes).
+    static let installSize: UInt64 = 16_900_140_192
+    /// An install from an earlier release, with the original table.
+    static let earlierInstallSize: UInt64 = 25_540_333_728
 
     @Test func itIsALlamaCppModelInAlsoOnThisMac() {
         let model = AppModel.swiftQwen4
@@ -29,13 +32,16 @@ import Testing
             #expect(!fit.isOffered(.swiftQwen4))
             #expect(fit.verdict(for: .swiftQwen4, sizeBytes: Self.installSize) == .tooLarge)
         }
-        // Part 1 (the trunk and the MTP head) stays resident; part 2 holds
-        // only the per-layer token embeddings, read a row per token.
+        // The main file (the trunk and the MTP head) stays resident; either
+        // table holds only the per-layer embeddings, read a row per token.
         for gigabytes: UInt64 in [32, 48, 64] {
             let fit = MemoryFit(physicalMemory: gigabytes << 30)
             #expect(EngineService.memoryGateReason(.swiftQwen4, physicalMemory: gigabytes << 30) == nil)
             #expect(fit.isOffered(.swiftQwen4))
             #expect(fit.verdict(for: .swiftQwen4, sizeBytes: Self.installSize) == .fits)
+            #expect(fit.verdict(for: .swiftQwen4, sizeBytes: Self.earlierInstallSize) == .fits)
+            #expect(fit.estimatedResidentBytes(.swiftQwen4, sizeBytes: Self.installSize)
+                == fit.estimatedResidentBytes(.swiftQwen4, sizeBytes: Self.earlierInstallSize))
         }
         let row = ModelPickerRow(ModelOption(model: .swiftQwen4, availability: .ready), selected: nil,
                                  physicalMemory: 16 << 30)
@@ -43,20 +49,26 @@ import Testing
         #expect(!row.isSelectable)
     }
 
-    @Test func bothPartsArePinnedToTheSameSwiftRelease() throws {
+    @Test func theMainFileAndBothTablesArePinned() throws {
         let source = try #require(DownloadSource.product[.swiftQwen4])
         #expect(source.localFileName == "Swift-Qwen4-35B-A3B-IQ2_S-00001-of-00002.gguf")
-        #expect(source.parts.map(\.localFileName) == ["Swift-Qwen4-35B-A3B-IQ2_S-00002-of-00002.gguf"])
+        #expect(source.parts.map(\.localFileName) == ["Qwen4-35B-A3B-PLE-Q1_0.gguf"])
         #expect(source.totalBytes == Self.installSize)
+        #expect(source.earlier?.totalBytes == Self.earlierInstallSize)
         #expect(source.repository == "ukisai/Swift-Qwen4-35B-A3B-GGUF")
         #expect(source.sha256 == ProductWeights.swiftQwen4.sha256)
-        let table = try #require(source.parts.first)
+        let compact = try #require(source.parts.first)
+        #expect(compact.sha256 == "a741ec2df23849e89726c7a2bef845ca1b40c3db09e5a192106d5e4f7833926b")
+        #expect(compact.url.absoluteString == "https://huggingface.co/kineticforge/Particle-Qwen4-35B-A3B-IQ2-Q1-PLE"
+            + "/resolve/a08bdcb1eb48f953a8c49869fe9cf86732978e04/Qwen4-35B-A3B-PLE-Q1_0.gguf")
+        let table = try #require(source.earlierParts.first)
+        #expect(source.earlierParts.count == 1)
         #expect(table.sha256 == ProductWeights.swiftQwen4Table.sha256)
         #expect(source.url.absoluteString.hasSuffix(
             "/resolve/660ec6cb76afef682697c24d03c331ee2d9c0d05/IQ2_S/Swift-Qwen4-35B-A3B-IQ2_S-00001-of-00002.gguf"))
         #expect(table.url.absoluteString.hasSuffix(
             "/resolve/660ec6cb76afef682697c24d03c331ee2d9c0d05/IQ2_S/Swift-Qwen4-35B-A3B-IQ2_S-00002-of-00002.gguf"))
-        // The engine lists it by part 1 and wants every other part beside it.
+        // The engine lists it by the main file and wants a table beside it.
         #expect(EngineCatalogDiscovery.productGGUFFiles[source.localFileName] == .swiftQwen4)
         #expect(DownloadSource.imageUnderstanding[.swiftQwen4] == nil)
         #expect(EngineService.notInstalledReason(.swiftQwen4) == "Not installed. Download it in Settings > Models.")
@@ -143,7 +155,8 @@ import Testing
     /// Part 1 alone: the engine skips the model with its own wording, and the
     /// picker says instead that a file is missing and where to download it.
     @Test func withOnlyPartOneThePickerSaysAFileIsMissing() throws {
-        let engineReason = "incomplete split GGUF: Swift-Qwen4-35B-A3B-IQ2_S-00002-of-00002.gguf is missing"
+        let engineReason = "incomplete split GGUF: expected \(ProductWeights.swiftQwen4CompactTable.fileName)"
+            + " or \(ProductWeights.swiftQwen4Table.fileName)"
         let reason = EngineService.unavailableReason(engineReason, for: .swiftQwen4)
         #expect(reason == "One of its two files is missing. Download it in Settings > Models.")
         #expect(!reason.contains("GGUF"))

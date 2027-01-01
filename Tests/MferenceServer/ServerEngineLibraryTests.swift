@@ -87,7 +87,8 @@ private func fakeFileSystem(_ ggufs: [String: [String]]) -> EngineCatalogDiscove
 }
 
 private let libraryPins = [ProductWeights.gemmaR4, ProductWeights.miniCPM15,
-                           ProductWeights.swiftQwen4, ProductWeights.swiftQwen4Table, ProductWeights.k2HorizonPareto,
+                           ProductWeights.swiftQwen4, ProductWeights.swiftQwen4Table,
+                           ProductWeights.swiftQwen4CompactTable, ProductWeights.k2HorizonPareto,
                            ProductWeights.museGlimmerExactQAD]
 private let otherGGUF = "Some-Other-Model.Q4_K_M.gguf"
 private let libraryGGUFs = ["/models/gguf": libraryPins.map(\.fileName) + [otherGGUF]]
@@ -118,6 +119,21 @@ struct ServerEngineCatalogTests {
         #expect(library.snapshot.catalog.skipped.contains {
             $0.location.lastPathComponent == otherGGUF && $0.reason.contains("not a supported model")
         })
+    }
+
+    /// Swift-Qwen4 is listed once, under its main file, with the size of the
+    /// table it runs with. The compact table never appears on its own.
+    @Test(arguments: [[ProductWeights.swiftQwen4Table], [ProductWeights.swiftQwen4CompactTable],
+                      [ProductWeights.swiftQwen4CompactTable, ProductWeights.swiftQwen4Table]])
+    func swiftQwen4IsServedWithEitherTable(_ tables: [ProductWeights.File]) throws {
+        let library = try servingLibrary(
+            ggufs: ["/models/gguf": tables.map(\.fileName) + [ProductWeights.swiftQwen4.fileName]])
+        let catalog = library.snapshot.catalog
+        #expect(catalog.models.map(\.id) == [EngineProductSlot.swiftQwen4.modelID] && catalog.skipped.isEmpty)
+        #expect(catalog.models.first?.location.lastPathComponent == ProductWeights.swiftQwen4.fileName)
+        #expect(catalog.models.first?.sizeBytes
+                == ProductWeights.swiftQwen4.sizeBytes + (tables.last?.sizeBytes ?? 0))
+        #expect(!library.listing.contains(ProductWeights.swiftQwen4CompactTable.fileName))
     }
 
     /// The server's flags reach the engine host, and the default backend is

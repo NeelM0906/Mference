@@ -128,6 +128,8 @@ public final class ModelLibrary {
     @ObservationIgnored private var disconnectedGemma: URL?
     @ObservationIgnored private var splitTransfers: [AppModel: Bool] = [:]
     @ObservationIgnored private var splitBytes: [AppModel: UInt64] = [:]
+    /// The files `splitBytes` was quoted for; an approval names exactly these.
+    @ObservationIgnored private var splitSources: [AppModel: DownloadSource] = [:]
     @ObservationIgnored private var downloadStates: [AppModel: DownloadState] = [:]
     @ObservationIgnored private var imageDownloadStates: [AppModel: DownloadState] = [:]
 
@@ -191,7 +193,7 @@ public final class ModelLibrary {
                 case .verifying: break
                 case .installed: splitBytes[model] = nil
                 case .notStarted, .failed:
-                    splitBytes[model] = await downloads?.remainingSplitBytes(for: model)
+                    await quoteSplit(model)
                     splitTransfers[model] = await downloads?.hasSplitTransfer(model)
                 }
             }
@@ -209,7 +211,7 @@ public final class ModelLibrary {
         if let downloads {
             for model in AppModel.engineModels where downloads.source(for: model) != nil {
                 downloadStates[model] = await downloads.state(of: model)
-                splitBytes[model] = await downloads.remainingSplitBytes(for: model)
+                await quoteSplit(model)
                 splitTransfers[model] = await downloads.hasSplitTransfer(model)
             }
         }
@@ -221,6 +223,12 @@ public final class ModelLibrary {
         await refreshOptions()
     }
 
+    private func quoteSplit(_ model: AppModel) async {
+        let quote = await downloads?.splitQuote(for: model)
+        splitBytes[model] = quote?.remaining
+        splitSources[model] = quote?.source
+    }
+
     private func refreshOptions() async {
         options = await engine.models()
         engineStatus = engine.status
@@ -230,7 +238,7 @@ public final class ModelLibrary {
     private func rebuild() {
         rows = AppModel.engineModels.map { model in
             let option = options.first { $0.model == model }
-            let source = downloads?.source(for: model)
+            let source = splitSources[model] ?? downloads?.source(for: model)
             let isInstalled: Bool = if case .notInstalled? = option?.availability { false } else { option != nil }
             let size = isInstalled ? (option?.sizeBytes ?? 0) : (source?.totalBytes ?? 0)
             let state: ModelLibraryRow.State
@@ -308,7 +316,7 @@ public final class ModelLibrary {
     /// The approval dialog's facts for `model`: nil when it cannot download.
     public func downloadSource(for model: AppModel) -> DownloadSource? {
         guard memoryFit.isOffered(model) else { return nil }
-        return downloads?.source(for: model)
+        return splitSources[model] ?? downloads?.source(for: model)
     }
 
     /// Starts or continues an approved download; errors land in the row.
@@ -348,7 +356,7 @@ public final class ModelLibrary {
         if downloads.source(for: model)?.parts.isEmpty == false {
             splitTransfers[model] = await downloads.hasSplitTransfer(model)
             downloadStates[model] = await downloads.state(of: model)
-            splitBytes[model] = await downloads.remainingSplitBytes(for: model)
+            await quoteSplit(model)
         }
         await refreshOptions()
         return model

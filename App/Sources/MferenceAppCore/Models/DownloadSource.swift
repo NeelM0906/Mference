@@ -15,13 +15,15 @@ public struct DownloadSource: Sendable, Hashable {
     public let licence: String
     /// The file's URL; `resolve` URLs redirect to Hugging Face's CDN.
     public let url: URL
-    /// The other parts of a split GGUF (llama.cpp's `-0000N-of-0000M`
-    /// names), saved beside the main file. The main file is part 1, the one
-    /// the engine lists the model by, so the download writes it last.
+    /// The model's other files, saved beside the main file. The main file is
+    /// the one the engine lists the model by, so the download writes it last.
     public let parts: [Part]
+    /// The parts an earlier release installed with the same main file. They
+    /// keep working where they are on this Mac (`DownloadManager.selected`);
+    /// a new download never fetches them.
+    public let earlierParts: [Part]
 
-    /// One more pinned file of a split GGUF, from the same repository and
-    /// revision.
+    /// One more pinned file of a model, from its own repository and revision.
     public struct Part: Sendable, Hashable {
         /// The path in the repository.
         public let fileName: String
@@ -45,7 +47,7 @@ public struct DownloadSource: Sendable, Hashable {
 
     public init(model: AppModel, repository: String, revision: String, fileName: String, sizeBytes: UInt64,
                 sha256: String, licence: String, url: URL? = nil, localFileName: String? = nil,
-                parts: [Part] = []) {
+                parts: [Part] = [], earlierParts: [Part] = []) {
         self.model = model
         self.repository = repository
         self.revision = revision
@@ -56,7 +58,19 @@ public struct DownloadSource: Sendable, Hashable {
         self.licence = licence
         self.url = url ?? Self.resolveURL(repository: repository, revision: revision, fileName: fileName)
         self.parts = parts
+        self.earlierParts = earlierParts
     }
+
+    /// The same model with its earlier parts; nil when it has none.
+    var earlier: DownloadSource? {
+        guard !earlierParts.isEmpty else { return nil }
+        return DownloadSource(model: model, repository: repository, revision: revision, fileName: fileName,
+                              sizeBytes: sizeBytes, sha256: sha256, licence: licence, url: url,
+                              localFileName: localFileName, parts: earlierParts)
+    }
+
+    /// Every part that can complete the main file, current ones first.
+    var knownParts: [Part] { parts + earlierParts }
 
     static func resolveURL(repository: String, revision: String, fileName: String) -> URL {
         URL(string: "https://huggingface.co/\(repository)/resolve/\(revision)/\(fileName)")!

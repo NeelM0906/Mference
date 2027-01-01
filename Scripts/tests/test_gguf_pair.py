@@ -22,6 +22,8 @@ MUSE = ("Muse-Glimmer-1.5-30B-Exact-QAD-2.5bpw.gguf", 8_932_520_992,
         "75661a83ca8b5f466451957d69255d402f60f49ba0eec6c62f29532e22808b38")
 PICO = ("K2-Horizon-3.7B-Pareto-Q5_K_M.gguf", 3_643_791_776,
         "460f86b87e23f4f2edc2e8d0a8ab757b4c994f4b2f314d29b3ae0db6e6a8854a")
+COMPACT_TABLE = ("Qwen4-35B-A3B-PLE-Q1_0.gguf", 2_880_064_704,
+                 "a741ec2df23849e89726c7a2bef845ca1b40c3db09e5a192106d5e4f7833926b")
 
 
 class EngineComparisonTests(unittest.TestCase):
@@ -190,12 +192,13 @@ class EngineComparisonTests(unittest.TestCase):
             bench.sampling("custom")
 
     def test_product_pins_and_unsupported_model(self):
-        for model, count in [("gemma", 1), ("mini", 1), ("swift", 2), ("pico", 1)]:
+        for model, count in [("gemma", 1), ("mini", 1), ("swift", 3), ("pico", 1)]:
             parts = bench.pins(model)
             self.assertEqual(len(parts), count)
             self.assertTrue(all(len(sha) == 64 and size > 1 << 30 for _, size, sha in parts))
         with self.assertRaises(KeyError):
             bench.pins("old-small-model")
+        self.assertEqual(bench.pins("swift")[2], COMPACT_TABLE)
 
     def test_muse_and_pico_selectors(self):
         self.assertEqual(bench.MODELS["muse"], ("muse-glimmer-1.5-30b-exact-qad-2.5bpw", ["museGlimmerExactQAD"], 32, "low"))
@@ -232,6 +235,44 @@ class EngineComparisonTests(unittest.TestCase):
             (pathlib.Path(root) / bench.pins("gemma")[0][0]).write_bytes(b"not the model")
             with self.assertRaises(RuntimeError):
                 bench.check_weights(pathlib.Path(root), "gemma")
+
+    def test_swift_verifies_the_table_the_engine_loads(self):
+        good = {"main": b"main weights", "original": b"original table", "compact": b"compact"}
+        files = [(name, len(data), hashlib.sha256(data).hexdigest()) for name, data in good.items()]
+        main, original, compact = files
+        corrupt = {name: bytes(len(data)) for name, data in good.items()}
+        cases = [
+            ("compact only", dict(original=None), [main, compact]),
+            ("original only", dict(compact=None), [main, original]),
+            ("both", {}, [main, original]),
+            ("both, unused compact corrupt", dict(compact=corrupt["compact"]), [main, original]),
+            ("both, original wrong size", dict(original=b"short"), None),
+            ("both, original corrupt", dict(original=corrupt["original"]), None),
+            ("compact corrupt", dict(original=None, compact=corrupt["compact"]), None),
+            ("compact wrong size", dict(original=None, compact=b"short"), None),
+            ("main corrupt", dict(main=corrupt["main"]), None),
+            ("original wrong size, no compact", dict(original=b"short", compact=None), None),
+            ("no table", dict(original=None, compact=None), None),
+            ("no main", dict(main=None), None),
+        ]
+        for label, changes, expected in cases:
+            with (self.subTest(label), tempfile.TemporaryDirectory() as d,
+                  patch.object(bench, "pins", return_value=files)):
+                root = pathlib.Path(d)
+                for name, data in {**good, **changes}.items():
+                    if data is not None:
+                        (root / name).write_bytes(data)
+                if expected:
+                    self.assertEqual(bench.check_weights(root, "swift"), expected)
+                else:
+                    with self.assertRaises((RuntimeError, FileNotFoundError)):
+                        bench.check_weights(root, "swift")
+        with tempfile.TemporaryDirectory() as d, patch.object(bench, "pins", return_value=files):
+            root = pathlib.Path(d)
+            for file in (main, compact):
+                (root / file[0]).write_bytes(good[file[0]])
+            (root / original[0]).symlink_to("missing")
+            self.assertEqual(bench.check_weights(root, "swift"), [main, compact])
 
     @staticmethod
     def result():

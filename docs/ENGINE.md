@@ -376,8 +376,9 @@ fixtures from the generic kernels, so a run there does not qualify them.
 
 The [simulator](../Scripts/simulate_mac_memory.py) checks file sizes and digests from
 [`ProductWeights.swift`](../Sources/MferenceEngine/ProductWeights.swift)
-against the audited pins. It accounts for the tensor types in both
-Swift-Qwen4 shards, including the 16 independently indexed head ranges.
+against the audited pins. Its Swift-Qwen4 estimates use the original
+IQ4_NL companion, including the 16 independently indexed head ranges.
+The table page estimates below apply only to that version.
 The script writes `inputs.json`, `scenarios.csv`,
 `routing.csv` and `summary.md`. The grid covers 8, 16, 24 and 32 GiB,
 three pressure levels, three assumed SSD rates and seven prompt/reply sizes
@@ -651,10 +652,8 @@ Mac app separately verifies the product digests.
   `~/llm-models/gguf` (a symlinked file counts). `EngineGGUFReader` parses
   only the header, through a 1 MiB read window: the
   architecture, `general.name`, `<arch>.context_length`, the tensor count,
-  and the `blk.N.nextn.*` tensors of an MTP head. A split GGUF
-  (`-00001-of-0000N`) is served only as a product file, from its first part,
-  when every other part is in the same directory (llama.cpp opens them by
-  name), and its size is the parts' sum; its later parts are not listed.
+  and the `blk.N.nextn.*` tensors of an MTP head. Swift-Qwen4 is listed
+  once under its main file, with the combined size of the selected pair.
   Other split GGUFs are skipped.
 - **Vision projectors** attach to a descriptor via
   `EngineModelDescriptor.visionProjector`. The product catalog pairs
@@ -669,3 +668,12 @@ requires a context length in the GGUF header. The two Swift-Qwen4 files
 must be in the same directory. A missing shard, a different quantization
 or a renamed checkpoint with incompatible metadata is skipped.
 The server reports why a requested but skipped model cannot run.
+
+Swift-Qwen4 uses the same IQ2_S main file with either of two
+[pinned tables](../OPEN_SOURCE_LICENSES.md). New installs use
+`Qwen4-35B-A3B-PLE-Q1_0.gguf` (2.88 GB). The engine supplies both paths
+to llama.cpp and requests on-demand reads even though this table is
+below the automatic 4 GiB threshold. An original IQ4_NL second shard
+takes precedence when present. If that file is damaged, verification
+fails even with a valid compact table beside it, because llama.cpp
+still probes the numbered shard. Both pairs require 32 GiB.

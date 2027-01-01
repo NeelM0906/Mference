@@ -102,10 +102,15 @@ local services also need storage and memory.
 | [Pico · 3.7B](https://huggingface.co/LordNeel/Mference-Pico-3.7B-GGUF) · K2-Horizon | For everyday tasks on smaller Macs | Pareto Q5_K_M | 3.64 GB | 8 GB or more |
 | [Mezzo · 12B](https://huggingface.co/LordNeel/Mference-Mezzo-12B-GGUF) · Gemma 4 | Default for chat, mail, search, files and images | Q4_K_M with F16 image encoder | 7.50 GB, two files | 16 GB or more |
 | [MiniCPM5 15B-A2.5B](https://huggingface.co/bartowski/MiniCPM5-15B-A2.5B-GGUF) | Optional text model | Q4_K_M | 9.78 GB | 16 GB or more |
-| [Swift-Qwen4 35B-A3B](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF) | Optional text model for larger Macs | IQ2_S, two files | 25.54 GB | 32 GB or more |
+| [Swift-Qwen4 35B-A3B](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF) | Optional text model for larger Macs | IQ2_S with a [Q1_0 table](https://huggingface.co/kineticforge/Particle-Qwen4-35B-A3B-IQ2-Q1-PLE) | 16.90 GB on main | 32 GB or more |
 | [Alto · 30B](https://huggingface.co/LordNeel/Mference-Alto-30B-GGUF) · Muse-Glimmer 1.5 | For coding and complex tasks | Exact-QAD 2.5bpw | 8.93 GB | 32 GB or more |
 
 Open **Settings › Models** to see the downloads available for your Mac.
+The 0.6.0 release downloads 25.54 GB for Swift-Qwen4. Builds from main use
+the smaller table for new downloads and keep existing IQ4_NL installs in place.
+The table can affect answers. Check the underlying messages before relying on
+a refund status or amount.
+
 Mezzo is the new name for Gemma 4 in Mference. Your chats, model choice and installed files stay in place.
 On an 8 GB Mac, memory can be tight with other apps open. Available memory and the
 size of your request affect [what can run](docs/ENGINE.md#metal-prefill-and-memory-checks).

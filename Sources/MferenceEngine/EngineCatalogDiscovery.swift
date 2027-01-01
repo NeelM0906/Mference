@@ -100,7 +100,9 @@ public enum EngineCatalogDiscovery {
     /// A supported model's file is recognized by its exact name and must have
     /// a readable header with a context length and the pinned architecture and
     /// size. A split GGUF is named by its first part and served when every
-    /// other part is beside it; its size is the parts' sum. When a model has
+    /// other part is beside it; its size is the parts' sum. Swift-Qwen4 also
+    /// runs with its compact table in place of the second part; the original
+    /// takes precedence whenever it is present. When a model has
     /// several copies the earliest directory wins and the rest are skipped
     /// with the winner named. Any other GGUF is skipped with the reason.
     ///
@@ -135,6 +137,9 @@ public enum EngineCatalogDiscovery {
             let name = file.lastPathComponent
             // A projector is paired with the model beside it below.
             if isProjectorFileName(name) { continue }
+            // Swift-Qwen4's compact table is served with its main file, and
+            // is never a model of its own.
+            if name == ProductWeights.swiftQwen4CompactTable.fileName { continue }
             // A later part of a product split file is served with its first part.
             if let shard = splitShard(name), shard.index > 1,
                productGGUFFiles[splitShardName(prefix: shard.prefix, index: 1, count: shard.count)] != nil {
@@ -157,19 +162,22 @@ public enum EngineCatalogDiscovery {
                 skipped.append(EngineCatalogSkip(location: file, reason: reason, modelID: id))
                 continue
             }
-            // A split file is served only when every other part is beside its
-            // first: llama.cpp opens them by name.
+            var required = slot.weights
             var parts = [file]
-            if let shard = splitShard(name) {
+            if required.files.count > 1 {
                 let directory = file.deletingLastPathComponent()
                 let present = Set(fileSystem.ggufFiles(directory).map(\.lastPathComponent))
-                let others = shard.count > 1
-                    ? (2...shard.count).map { splitShardName(prefix: shard.prefix, index: $0, count: shard.count) }
-                    : []
+                // llama.cpp probes the numbered shard even with an explicit
+                // PLE. A damaged original must fail verification too.
+                if slot == .swiftQwen4, !present.contains(ProductWeights.swiftQwen4Table.fileName) {
+                    required.files = [ProductWeights.swiftQwen4, ProductWeights.swiftQwen4CompactTable]
+                }
+                let others = required.files.dropFirst().map(\.fileName)
                 if let missing = others.first(where: { !present.contains($0) }) {
-                    skipped.append(EngineCatalogSkip(location: file,
-                                                     reason: "incomplete split GGUF: \(missing) is missing",
-                                                     modelID: id))
+                    let reason = slot == .swiftQwen4
+                        ? "incomplete split GGUF: expected \(missing) or \(ProductWeights.swiftQwen4Table.fileName)"
+                        : "incomplete split GGUF: \(missing) is missing"
+                    skipped.append(EngineCatalogSkip(location: file, reason: reason, modelID: id))
                     continue
                 }
                 parts += others.map { directory.appendingPathComponent($0) }
@@ -193,7 +201,6 @@ public enum EngineCatalogDiscovery {
                 continue
             }
             let partSizes = parts.map(fileSystem.size)
-            let required = slot.weights
             guard metadata.architecture == required.architecture,
                   parts.map(\.lastPathComponent) == required.files.map(\.fileName),
                   partSizes == required.files.map(\.sizeBytes) else {
