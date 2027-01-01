@@ -748,7 +748,7 @@ public actor EngineService: EngineServicing {
         }
         // Only the product catalog can supply a displayable file name.
         let sources = Array(DownloadSource.product.values) + Array(DownloadSource.imageUnderstanding.values)
-        let names = sources.flatMap { [$0.localFileName] + $0.parts.map(\.localFileName) }
+        let names = sources.flatMap { [$0.localFileName] + $0.knownParts.map(\.localFileName) }
         let file = names.first { message.hasSuffix("/" + $0) } ?? fallback
         return "Couldn’t open \(file). Check that the file is available on this Mac."
     }

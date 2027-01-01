@@ -25,8 +25,9 @@ public enum EngineProductSlot: String, Sendable, Hashable, Codable, CaseIterable
     /// `MiniCPM5-15B-A2.5B-Q4_K_M.gguf` (OpenBMB's sparse MoE, 2.5B active,
     /// llama.cpp's `minicpm5_moe` architecture). Text only, no MTP head.
     case minicpm5_15b
-    /// Swift-Qwen4 35B-A3B IQ2_S with its companion n-gram table, a split
-    /// GGUF. Offered on Macs with 32 GB or more.
+    /// Swift-Qwen4 35B-A3B IQ2_S with its companion n-gram table: the split
+    /// GGUF's own IQ4_NL part, or the compact Q1_0 file. Offered on Macs with
+    /// 32 GB or more.
     case swiftQwen4
     /// K2-Horizon-3.7B-Pareto Q5_K_M: 8 GiB Mac Pareto-frontier model.
     case k2Horizon_3_7b
@@ -187,7 +188,8 @@ public struct EngineModelDescriptor: Sendable, Hashable, Identifiable {
     public let format: EngineModelFormat
     /// The `.gguf` file, the first part of a split one.
     public let location: URL
-    /// Bytes on disk, all parts of a split file included.
+    /// Bytes on disk, all parts of a split file included. For Swift-Qwen4 the
+    /// sum also tells which n-gram table was chosen (`SwiftCompactTable`).
     public let sizeBytes: UInt64
     /// The model's native maximum context. The context a loaded model actually
     /// runs with is `EngineModelTraits.maxContext`.

@@ -111,6 +111,8 @@ import Testing
     @Test func firstSwiftQwenDownloadFromTheLibraryNeedsApproval() throws {
         let library = FixtureModelLibrary(swift: .notInstalled)
         let swiftQwen = try #require(library.entries.first { $0.id == AppModel.swiftQwen4.modelID })
+        #expect(swiftQwen.displayedFileBytes == 16_900_140_192)
+        #expect(ModelLibraryView.approvalMessage(for: swiftQwen).contains(ModelFormat.bytes(16_900_140_192)))
         try Snapshot.render(ModelLibraryView(library: library), name: "library-swiftQwen-offered-check")
         #expect(library.downloads.isEmpty)
         #expect(ModelLibraryView.approveDownload(swiftQwen, in: library))
@@ -236,7 +238,18 @@ import Testing
         #expect(ModelLibraryView.idleShort(10) == "10 min")
     }
 
-    @Test(arguments: [Int64(11_520_258_240), Int64(14_020_075_488)])
+    @Test func anApprovalExpiresWhenTheLocalSwiftTableChanges() throws {
+        let library = FixtureModelLibrary(memoryGB: 32, swift: .notInstalled)
+        let index = try #require(library.entries.firstIndex { $0.id == AppModel.swiftQwen4.modelID })
+        library.entries[index].downloadBytes = 14_020_075_488
+        let quote = library.entries[index]
+        // Either companion on its own leaves exactly the same main file to download.
+        library.entries[index].sizeBytes = 25_540_333_728
+        #expect(!ModelLibraryView.approveDownload(quote, in: library))
+        #expect(library.downloads.isEmpty)
+    }
+
+    @Test(arguments: [Int64(2_880_064_704), Int64(14_020_075_488)])
     func swiftRepairShowsRemainingBytesAndKeepsTheMargin(remaining: Int64) throws {
         let library = FixtureModelLibrary(memoryGB: 32, swift: .notInstalled)
         var entry = try #require(library.entries.first { $0.id == AppModel.swiftQwen4.modelID })

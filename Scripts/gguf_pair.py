@@ -35,7 +35,8 @@ CASES = {"chat": 160, "mail": 320, "meeting": 384, "document": 256, "files": 320
 MODELS = {
     "gemma": ("gemma4-12b-mference-v2-r4-q4_k_m", ["gemmaR4"], 16, "none"),
     "mini": ("minicpm5-15b-a2.5b-q4_k_m", ["miniCPM15"], 16, "none"),
-    "swift": ("swift-qwen4-35b-a3b-iq2_s", ["swiftQwen4", "swiftQwen4Table"], 32, "none"),
+    "swift": ("swift-qwen4-35b-a3b-iq2_s", ["swiftQwen4", "swiftQwen4Table", "swiftQwen4CompactTable"],
+              32, "none"),
     "pico": ("k2-horizon-3.7b-pareto-q5_k_m", ["k2HorizonPareto"], 8, "template"),
     "muse": ("muse-glimmer-1.5-30b-exact-qad-2.5bpw", ["museGlimmerExactQAD"], 32, "low"),
 }
@@ -94,6 +95,11 @@ def sha(path):
 
 def check_weights(library, model):
     files = pins(model)
+    if model == "swift":
+        # The loader probes the numbered shard whenever it is present.
+        main, original, compact = files
+        table = library / original[0]
+        files = [main, original if table.exists() else compact]
     for name, size, expected in files:
         path = library / name
         if path.stat().st_size != size or sha(path) != expected:

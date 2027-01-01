@@ -12,7 +12,7 @@ struct AppCatalog: Sendable {
          managed: URL = DownloadSource.defaultDestination,
          read: @escaping @Sendable (URL) throws -> EngineGGUFMetadata = EngineCatalogDiscovery.FileSystem.live.readGGUF) {
         let primary = Dictionary(uniqueKeysWithValues: sources.map { ($0.localFileName, $0) })
-        let names = (Array(primary.keys) + sources.flatMap { $0.parts.map(\.localFileName) }).sorted()
+        let names = (Array(primary.keys) + sources.flatMap { $0.knownParts.map(\.localFileName) }).sorted()
         let cache = DownloadManager.DiscoveryCache()
         var files = EngineCatalogDiscovery.FileSystem.live
         files.ggufFiles = { directory in

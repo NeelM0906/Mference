@@ -88,7 +88,8 @@ The server's catalog checks filenames, part sizes
 and header metadata. The app and installer verify SHA-256 when installing.
 If you supply the files yourself, check each digest against
 [ProductWeights.swift](../Sources/MferenceEngine/ProductWeights.swift)
-before use. Include both Swift-Qwen4 parts and any Gemma projector.
+before use. For Swift-Qwen4, check the IQ2_S main file and its
+[companion](ENGINE.md#product-allowlist). Check any Gemma projector too.
 
 ## Connect a client
 
@@ -236,7 +237,8 @@ The server scans for the supported models and serves them through the
 - The IDs are the [same five as in the Mac app](ENGINE.md#models-and-identifiers).
   Pico requires at least 8 GiB. Gemma 4 12B R4 and MiniCPM5 15B require at
   least 16 GiB. Muse requires at least 32 GiB.
-  Swift-Qwen4 IQ2_S requires at least 32 GiB and both original parts.
+  Swift-Qwen4 IQ2_S requires at least 32 GiB and either the compact Q1_0
+  table or the original IQ4_NL second shard beside the main file.
   A request for a skipped model gets `400 model_not_runnable`.
 - `MferenceServer --list-models` prints what would be served, with
   engine, size and path, without loading anything or binding a port.

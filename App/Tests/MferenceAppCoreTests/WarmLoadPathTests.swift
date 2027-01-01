@@ -10,7 +10,8 @@ import Testing
     func loadFailureDoesNotPublishPrivateDirectories(_ root: String) throws {
         let files: [(AppModel, ProductWeights.File)] = [
             (.minicpm5_15b, ProductWeights.miniCPM15), (.swiftQwen4, ProductWeights.swiftQwen4),
-            (.swiftQwen4, ProductWeights.swiftQwen4Table), (.gemma4_12b, ProductWeights.gemmaR4)
+            (.swiftQwen4, ProductWeights.swiftQwen4Table),
+            (.swiftQwen4, ProductWeights.swiftQwen4CompactTable), (.gemma4_12b, ProductWeights.gemmaR4)
         ]
         for (model, file) in files {
             let failure = LlamaBackendError.modelLoadFailed(root + file.fileName)

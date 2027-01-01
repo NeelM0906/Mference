@@ -12,6 +12,12 @@ struct LocalModelFile: Equatable, Sendable {
     let owner: uid_t
     let links: nlink_t
 
+    /// The name is occupied even if it is a broken link or unreadable.
+    static func isPresent(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0 || errno != ENOENT
+    }
+
     init?(_ url: URL) {
         var info = stat()
         guard url.isFileURL, lstat(url.path, &info) == 0 else { return nil }
@@ -97,9 +103,14 @@ extension DownloadManager {
             return try JSONDecoder().decode([FileStamp].self, from: data)
         }
 
-        func save(_ stamps: [FileStamp]) {
+        func save(_ stamps: [FileStamp], source: DownloadSource? = nil) {
+            if let pins = recorded?.map(\.pin), pins != stamps.map(\.pin) {
+                // Only the two known pairs can replace each other's receipt.
+                guard let source, let earlier = source.earlier else { return }
+                let known = [source, earlier].map { [$0.sha256] + $0.parts.map(\.sha256) }
+                guard known.contains(pins), known.contains(stamps.map(\.pin)) else { return }
+            }
             guard !stamps.isEmpty, stamps != recorded, Self.localFolder(url),
-                  recorded == nil || recorded?.map(\.pin) == stamps.map(\.pin),
                   let data = try? JSONEncoder().encode(stamps), data.count < Self.limit else { return }
             let staged = url.deletingLastPathComponent().appending(path: ".verification-\(UUID().uuidString)")
             guard (try? data.write(to: staged, options: .withoutOverwriting)) != nil else { return }

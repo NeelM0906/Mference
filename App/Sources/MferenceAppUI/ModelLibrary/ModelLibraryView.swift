@@ -112,8 +112,11 @@ public struct ModelLibraryView: View {
         guard entry.isOffered(on: library.machine),
               hasRoom(for: entry, on: library.machine) else { return false }
         if let quote = entry.downloadBytes {
+            // Both Swift tables can leave just the same main file to download.
+            // The pair's total also has to match the original quote.
             guard let current = library.entries.first(where: { $0.id == entry.id }),
-                  current.downloadBytes == quote, current.state == entry.state,
+                  current.downloadBytes == quote, current.sizeBytes == entry.sizeBytes,
+                  current.state == entry.state,
                   !current.checkingSplit else { return false }
         }
         library.download(entry.id)

@@ -50,12 +50,18 @@ the [Apache License 2.0](LICENSE-APACHE). See the accompanying
 
 The optional text models download only on request.
 [Swift-Qwen4 35B-A3B](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GGUF)
-uses both files from the IQ2_S directory at revision
-`660ec6cb76afef682697c24d03c331ee2d9c0d05`. Its model card lists the Apache
-License 2.0.
+uses the main file from the IQ2_S directory at revision
+`660ec6cb76afef682697c24d03c331ee2d9c0d05`. Existing installations can
+keep the second file from that directory as the IQ4_NL table. New downloads
+pair the same main file with the Q1_0 table from
+[kineticforge/Particle-Qwen4-35B-A3B-IQ2-Q1-PLE](https://huggingface.co/kineticforge/Particle-Qwen4-35B-A3B-IQ2-Q1-PLE)
+at revision `a08bdcb1eb48f953a8c49869fe9cf86732978e04`. Both repositories
+list the Apache License 2.0.
 
 - `Swift-Qwen4-35B-A3B-IQ2_S-00001-of-00002.gguf` (14,020,075,488 bytes)
   has SHA-256 `db810cf9580d04ed27683fe675c56eb771a469e1ece200b28391f2bb2a06aee0`.
+- `Qwen4-35B-A3B-PLE-Q1_0.gguf` (2,880,064,704 bytes)
+  has SHA-256 `a741ec2df23849e89726c7a2bef845ca1b40c3db09e5a192106d5e4f7833926b`.
 - `Swift-Qwen4-35B-A3B-IQ2_S-00002-of-00002.gguf` (11,520,258,240 bytes)
   has SHA-256 `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4`.
 

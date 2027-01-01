@@ -7,11 +7,12 @@ import Testing
 
 /// Tiny fixtures exercise discovery before a GGUF reader or model is used.
 @Suite struct LocalModelDiscoveryTests {
-    @Test func appProbesOnlyTheFivePinnedNamesAndUsesTheCustomRoot() throws {
+    @Test func appProbesOnlyPinnedNamesAndUsesTheCustomRoot() throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let expected = [ProductWeights.gemmaR4, ProductWeights.gemmaR4Vision, ProductWeights.miniCPM15,
-                        ProductWeights.swiftQwen4, ProductWeights.swiftQwen4Table].map(\.fileName)
+                        ProductWeights.swiftQwen4, ProductWeights.swiftQwen4Table,
+                        ProductWeights.swiftQwen4CompactTable].map(\.fileName)
         for name in expected + ["arbitrary.gguf", "other-mmproj.gguf", "legacy.gguf"] {
             try Data("GGUF".utf8).write(to: root.appending(path: name))
         }

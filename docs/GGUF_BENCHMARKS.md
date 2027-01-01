@@ -60,6 +60,11 @@ It reads an existing install from `~/llm-models/gguf` or `--library PATH`.
 | `pico` | Pico (IFM K2-Horizon 3.7B Pareto Q5_K_M) | 8 GiB | `template` |
 | `muse` | Muse Glimmer 1.5 30B Exact-QAD 2.5 bpw | 32 GiB | `low` |
 
+For Swift-Qwen4, use a pair that both builds support. The runner checks
+the IQ2_S main file and the table selected by the engine. If the original
+IQ4_NL second shard is present, it must pass verification.
+Use the original pair when comparing against a build from 0.6.0.
+
 ```sh
 python3 -B Scripts/gguf_pair.py \
   --control scratch/paired/control --candidate scratch/paired/candidate \

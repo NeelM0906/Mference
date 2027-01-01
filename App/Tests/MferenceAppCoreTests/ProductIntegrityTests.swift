@@ -65,11 +65,14 @@ import Testing
         #expect(DownloadSource.gemmaImageUnderstanding.sha256 == "c98c069a7979eebb2b76429876b0d907d0f4153a0ac73458dc6f12e1c79f45d6")
         #expect(DownloadSource.gemmaImageUnderstanding.totalBytes == 122_031_040)
         let swift = DownloadSource.swiftQwen4
-        #expect(swift.totalBytes == 25_540_333_728)
+        #expect(swift.totalBytes == 16_900_140_192)
         #expect(swift.parts.count == 1)
         #expect(swift.url.path.hasSuffix("/660ec6cb76afef682697c24d03c331ee2d9c0d05/IQ2_S/" + swift.localFileName))
         #expect(swift.localFileName.hasSuffix("-00001-of-00002.gguf"))
-        #expect(swift.parts.first?.localFileName.hasSuffix("-00002-of-00002.gguf") == true)
-        #expect(swift.parts.first?.sha256 == "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4")
+        #expect(swift.parts.first?.localFileName == "Qwen4-35B-A3B-PLE-Q1_0.gguf")
+        #expect(swift.parts.first?.sizeBytes == 2_880_064_704)
+        #expect(swift.earlierParts.map(\.localFileName) == ["Swift-Qwen4-35B-A3B-IQ2_S-00002-of-00002.gguf"])
+        #expect(swift.earlierParts.first?.sizeBytes == 11_520_258_240)
+        #expect(swift.earlierParts.first?.sha256 == "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4")
     }
 }

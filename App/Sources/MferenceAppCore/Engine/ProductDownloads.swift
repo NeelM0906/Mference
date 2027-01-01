@@ -24,15 +24,21 @@ extension DownloadSource {
 
     public static let swiftQwen4: DownloadSource = {
         let file = ProductWeights.swiftQwen4
-        let table = ProductWeights.swiftQwen4Table
+        let table = ProductWeights.swiftQwen4CompactTable
+        let earlierTable = ProductWeights.swiftQwen4Table
         let repo = "ukisai/Swift-Qwen4-35B-A3B-GGUF"
         let revision = "660ec6cb76afef682697c24d03c331ee2d9c0d05"
         return DownloadSource(model: .swiftQwen4, repository: repo, revision: revision,
                               fileName: "IQ2_S/" + file.fileName, sizeBytes: file.sizeBytes,
                               sha256: file.sha256, licence: "Apache 2.0", localFileName: file.fileName,
-                              parts: [Part(repository: repo, revision: revision,
-                                           fileName: "IQ2_S/" + table.fileName,
-                                           sizeBytes: table.sizeBytes, sha256: table.sha256)])
+                              parts: [Part(repository: "kineticforge/Particle-Qwen4-35B-A3B-IQ2-Q1-PLE",
+                                           revision: "a08bdcb1eb48f953a8c49869fe9cf86732978e04",
+                                           fileName: table.fileName,
+                                           sizeBytes: table.sizeBytes, sha256: table.sha256)],
+                              earlierParts: [Part(repository: repo, revision: revision,
+                                                  fileName: "IQ2_S/" + earlierTable.fileName,
+                                                  sizeBytes: earlierTable.sizeBytes,
+                                                  sha256: earlierTable.sha256)])
     }()
 
     public static let k2Horizon_3_7b: DownloadSource = {

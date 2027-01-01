@@ -44,7 +44,9 @@ struct LlamaKVCapacity: Sendable {
              .minicpm5_15b where installBytes == ProductWeights.miniCPM15.sizeBytes,
              .museGlimmer30B where installBytes == ProductWeights.museGlimmerExactQAD.sizeBytes:
             return installBytes + (1_536 << 20)
-        case .swiftQwen4 where installBytes == ProductWeights.swiftQwen4.sizeBytes + ProductWeights.swiftQwen4Table.sizeBytes:
+        // Either table is read from disk on demand, so neither is charged.
+        case .swiftQwen4 where installBytes == ProductWeights.swiftQwen4.sizeBytes + ProductWeights.swiftQwen4Table.sizeBytes,
+             .swiftQwen4 where installBytes == SwiftCompactTable.installBytes:
             return ProductWeights.swiftQwen4.sizeBytes + (2_560 << 20)
         case .k2Horizon_3_7b where installBytes == ProductWeights.k2HorizonPareto.sizeBytes:
             return installBytes + (384 << 20)
