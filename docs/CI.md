@@ -1,0 +1,57 @@
+# The native compilation cache in CI
+
+[PR requirements](../PR_Requirement.md#7-gates) say which jobs run and what
+`CI result` means. This page covers the cache both Mac jobs build with.
+
+Each job compiles the 347 C++ files of the vendored llama.cpp in debug, and few
+changes touch them. The jobs reuse those objects through `clang-cache`, the
+launcher for Clang's own compilation cache that ships with Xcode, so nothing is
+downloaded or installed. SwiftPM takes its C compiler from `CC`, and CI points
+`CC` at a wrapper, [native-cc.sh](../.github/scripts/native-cc.sh).
+[native_cache.py](../.github/scripts/native_cache.py) sets it up and reports on it.
+
+- **What is kept:** Clang's store of C++ objects and the source text they came
+  from. Never `.build`, Swift modules or test results. C and Objective-C files
+  use Clang modules, which the launcher does not cache, so they always compile.
+- **When an object is reused:** only when the compiler, the whole command line
+  and the contents of every file it reads are the same. Each run also compiles
+  three reused objects again and fails the build if code or data differ.
+- **Which store is restored:** the key names the job, architecture, compiler,
+  SDK, checkout path and native sources. A pull request without an exact match
+  starts from the newest store of the same toolchain.
+- **Who can write it:** GitHub shows a store saved by a pull request only to
+  that pull request. `main` reads only stores that `main` saved.
+- **How large it gets:** one build fills about 0.6 GB, or 0.1 GB archived. A
+  store over 1 GB is not saved, and `main` starts every new one empty.
+- **What never uses it:** the release app build and source releases.
+
+If Xcode has no working `clang-cache`, the store does not restore, or a cached
+compilation fails, plain `clang` compiles the file as it does without the cache.
+
+## Check it on a hosted runner
+
+The summary of each Mac job has a *Native compilation cache* table. Its first
+line, such as "SwiftPM compiled 347 of 347 llama.cpp C++ files through
+`/Users/runner/work/_temp/native-cache/bin/clang`", counts what the wrapper
+itself logged, so it shows which compiler ran. Zero files means that SwiftPM
+ignored `CC`, and the job carries a warning.
+
+To see the commands, add a step after the tests. SwiftPM's native build system,
+the default in Swift 6.3, writes them to `debug.yaml`:
+
+```bash
+grep -c 'args: \["/Users/runner/work/_temp/native-cache/bin/clang"' App/.build/debug.yaml
+```
+
+## Measure it
+
+The first run for new native sources is cold and saves the store. Run all jobs
+again on the same commit for a warm one. Compare the table's compiler seconds and
+the `Build complete!` time in each test step. Runners vary, so compare several
+runs before claiming a speedup.
+
+## Turn it off
+
+Set the repository variable `CI_NATIVE_CACHE` to `off`. Both jobs then build as
+they did before. To remove the cache, delete its five steps and the `CC` lines
+from `ci.yml`, the two scripts and their test.

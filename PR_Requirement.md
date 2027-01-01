@@ -139,7 +139,8 @@ request or on `main`, runs the whole root and app suites on two `macos-26`
 jobs. The engine runner also builds the release app and tests the installer
 while the other Mac runs the app tests, checks the fixture DMG and verifies the
 UI harness. CI does not build root release products. Run Swift tests through
-`Scripts/test.sh` for both packages.
+`Scripts/test.sh` for both packages. The debug builds reuse native C++ objects
+through [Xcode's compilation cache](docs/CI.md).
 
 `CI result` is the one check to require on `main`. It passes only when every
 job the scope needs has succeeded. A failed or cancelled job, an unexpected

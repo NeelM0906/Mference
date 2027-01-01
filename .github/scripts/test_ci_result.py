@@ -22,6 +22,8 @@ WORKFLOW = json.loads(subprocess.check_output(
      "puts JSON.generate(YAML.safe_load(File.read(ARGV[0]), aliases: true))",
      str(REPO / ".github/workflows/ci.yml")], env=dict(os.environ, LANG="en_US.UTF-8")))
 JOBS = WORKFLOW["jobs"]
+NATIVE_STEPS = ["Name the native compilation cache", "Restore native compilations", "Check the native compiler cache",
+                "Report native cache reuse", "Save native compilations"]
 
 
 def step(job, name):
@@ -101,10 +103,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(set(JOBS["result"]["needs"]), set(JOBS) - {"result"})
         self.assertEqual(set(JOBS) - {"result"}, set(EXPECTED["full"]))
         self.assertEqual(JOBS["result"]["if"], "${{ always() }}")
-        for name, job in JOBS.items():
-            self.assertNotIn("continue-on-error", job, name)
-            for item in job["steps"]:
-                self.assertNotIn("continue-on-error", item, name)
+
+    def test_only_the_native_cache_steps_may_fail_quietly(self):
+        quiet = {(name, item["name"]) for name, job in JOBS.items() for item in job["steps"] if "continue-on-error" in item}
+        self.assertEqual(quiet, {(name, item) for name in ("test", "application") for item in NATIVE_STEPS})
+        self.assertFalse([name for name, job in JOBS.items() if "continue-on-error" in job])
 
     def test_only_a_pull_request_into_main_reports_the_required_name(self):
         self.assertEqual(JOBS["result"]["name"],
