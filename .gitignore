@@ -62,3 +62,6 @@ notes/
 __pycache__/
 *.pyc
 .venv/
+
+# Node.js
+node_modules/
