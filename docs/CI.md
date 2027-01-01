@@ -19,10 +19,16 @@ downloaded or installed. SwiftPM takes its C compiler from `CC`, and CI points
   again and fails the build if code or data differ. A cold run checks none, and
   a partly warm one may check fewer than three.
 - **Which store is restored:** the key names the job, architecture, compiler,
-  SDK, checkout path and native sources. A pull request without an exact match
-  starts from the newest store of the same toolchain. When nothing is restored
-  the build is cold: it compiles every file and fills a fresh store, which can
-  then be uploaded.
+  SDK, checkout path, package manifests and native sources. A pull request
+  without an exact match starts from the newest store of the same toolchain.
+  When nothing is restored the build is cold: it compiles every file and fills a
+  fresh store, which can then be uploaded.
+- **What happens to a damaged store:** before the build, the job compiles two
+  small files with the restored store: one that every uploaded store holds and a
+  new one. If `clang-cache` fails for either, the job warns, discards the store
+  and builds cold. The fresh store can be uploaded, unless the damaged one has
+  the same key. GitHub never replaces a saved cache, so that key stays cold until
+  someone runs `gh cache delete <key>`.
 - **Who can write it:** GitHub shows a store saved by a pull request only to
   that pull request. `main` reads only stores that `main` saved.
 - **How large it gets:** one build fills about 0.6 GB, or 0.1 GB archived. A
@@ -31,22 +37,35 @@ downloaded or installed. SwiftPM takes its C compiler from `CC`, and CI points
 
 Without a working `clang-cache`, `CC` stays empty and the build is the one CI
 ran before. When a single cached compilation fails, the wrapper runs plain
-`clang` for that file.
+`clang` for that file, and the store is not uploaded.
 
 ## Check it on a hosted runner
 
 The summary of each Mac job has a *Native compilation cache* table. Its first
-line, such as "SwiftPM compiled 347 of 347 llama.cpp C++ files through
-`<runner temp>/native-cache/bin/clang`", counts what the wrapper itself logged,
-so it shows which compiler ran. Zero files means that SwiftPM ignored `CC`, and
-the job carries a warning. *Check the native compiler cache* logs the `clang`
-that the wrapper runs.
+line, such as "SwiftPM ran `<runner temp>/native-cache/bin/clang` for 347 of 347
+llama.cpp C++ files. The cache handled 347 of them.", counts what the wrapper
+itself logged, so it shows which compiler ran. Zero files means that SwiftPM
+ignored `CC`, and the job carries a warning. *Check the native compiler cache*
+logs the `clang` that the wrapper runs.
+
+The table itself counts every C, C++ and Objective-C file of the build, so its
+rows add up to more than 347: other packages have such files too. Files that the
+cache failed for have a row of their own and bring a warning. The small files
+that test the cache are never counted.
 
 To see the commands, add a step after the tests. SwiftPM's native build system,
 the default in Swift 6.3, writes them to `debug.yaml`:
 
 ```bash
 grep -c "args: \[\"$RUNNER_TEMP/native-cache/bin/clang\"" App/.build/debug.yaml
+```
+
+Swift 6.4 builds with SwiftBuild, which writes no `debug.yaml`. Its commands are
+in a manifest, on one long line:
+
+```bash
+grep -o "\"args\":\[\"$RUNNER_TEMP/native-cache/bin/clang\"" \
+  App/.build/out/Intermediates.noindex/XCBuildData/*.xcbuilddata/manifest.json | wc -l
 ```
 
 The table says whether a store is *eligible for upload*. The log of *Save native

@@ -25,11 +25,15 @@ if [[ -z "$compiles" || -z "$cacheable" || -z "$object" ]]; then
   exec "$clang" "$@"
 fi
 
-messages=$work/messages.$$
+# Everything this writes besides the build's own files goes here.
+temporary=$work/compile.$$
+messages=$temporary/messages
+trap 'rm -rf "$temporary"' EXIT
+mkdir -p "$temporary"
 TIMEFORMAT=%3R
 seconds=$({ time "${clang}-cache" "$clang" -Rcompile-job-cache "$@" 2>"$messages"; } 2>&1)
 status=$?
-outcome=plain
+outcome=
 while IFS= read -r line; do
   case "$line" in
     *'compile job cache hit for'*) outcome=hit ;;
@@ -37,12 +41,15 @@ while IFS= read -r line; do
     *) if [[ "$status" -eq 0 ]]; then printf '%s\n' "$line" >&2; fi ;;
   esac
 done <"$messages"
-rm -f "$messages"
 
-if [[ "$status" -ne 0 ]]; then
-  # An unusable store makes the launcher fail. A real error fails again here.
+if [[ "$status" -ne 0 || -z "$outcome" ]]; then
+  # The cache failed, or the code has an error and fails here too. With some
+  # damaged stores the launcher exits with 0 but writes no object, and then it
+  # reports neither a hit nor a miss.
+  "$clang" "$@" || { status=$?; log failed 0; exit "$status"; }
   log fallback "$seconds"
-  exec "$clang" "$@"
+  echo "warning: clang-cache failed ($status) for $source: $(grep -am1 'error: ' "$messages")" >&2
+  exit 0
 fi
 log "$outcome" "$seconds"
 
@@ -51,20 +58,22 @@ if [[ "$outcome" == hit && "$checked" == *"|$source|"* ]]; then
   # records the working directory, may differ.
   again=() previous=
   for argument in "$@"; do
-    case "$previous" in -o | -MF) argument=$argument.plain ;; esac
+    case "$previous" in
+      -o | -MF | --serialize-diagnostics | -index-store-path) argument=$temporary/$previous ;;
+    esac
     again+=("$argument")
     previous=$argument
   done
   if "$clang" "${again[@]}" &&
-     "${clang%/*}/strip" -S -o "$object.plain.code" "$object.plain" &&
-     "${clang%/*}/strip" -S -o "$object.cached.code" "$object" &&
-     cmp "$object.plain.code" "$object.cached.code" >&2; then
+     "${clang%/*}/strip" -S -o "$temporary/plain" "$temporary/-o" &&
+     "${clang%/*}/strip" -S -o "$temporary/cached" "$object" &&
+     cmp "$temporary/plain" "$temporary/cached" >&2; then
     log checked 0
-    rm -f "$object.plain" "$object.plain.code" "$object.cached.code"
   else
+    status=$?
     log mismatch 0
     echo "error: the native compilation cache returned a different object for $source" >&2
     rm -f "$object"
-    exit 1
+    exit "$status"
   fi
 fi
