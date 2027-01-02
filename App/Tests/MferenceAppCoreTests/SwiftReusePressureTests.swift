@@ -159,8 +159,7 @@ private final class ReusePressureFixture: Sendable {
         let first = Task { try await collect(service.generate(model: .swiftQwen4, turns: hello, options: .init())) }
         try await reached.wait()
         let second = Task { try await collect(service.generate(model: .swiftQwen4, turns: hello, options: .init())) }
-        let queued = await waitForStatus(service) { $0.queuedRequests == 1 }
-        #expect(queued?.isGenerating == true)
+        #expect(try await statusOnceQueued(service).isGenerating)
         #expect(probe.samples == 0)
         probe.set(2)
         gate.open()

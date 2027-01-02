@@ -2,6 +2,13 @@ import Foundation
 @testable import MferenceAppCore
 import Testing
 
+private extension MeetingPipeline {
+    // Each runs on this actor up to its first suspension, so the pipeline is
+    // already stopping or pausing when the test goes on.
+    func beginStop() -> Task<Void, Never> { Task.immediate { await self.stop() } }
+    func beginPause() -> Task<Void, Never> { Task.immediate { await self.pause() } }
+}
+
 /// Pause, sleep and stop arriving while the pipeline is suspended mid-step
 /// (actor reentrancy). Codex review on #251.
 @Suite struct MeetingPipelineRaceTests {
@@ -120,12 +127,14 @@ import Testing
         let root = Self.root()
         defer { try? FileManager.default.removeItem(at: root) }
         let mic = GatedStopSource(track: .microphone)
+        defer { mic.open() }
         let (pipeline, log) = try Self.pipeline(Sources(microphone: mic), callAudio: .off, diarizer: nil, root: root)
         try await pipeline.start()
         let sleeping = Task { await pipeline.willSleep() }
-        for _ in 0..<1_000 where !mic.isStopping { await Task.yield() }
-        #expect(mic.isStopping)
-        let stopping = Task { await pipeline.stop() }
+        await waitUntil("sleep to stop the microphone") { mic.isStopping }
+        try #require(mic.isStopping)
+        let stopping = await pipeline.beginStop()
+        // Time for an end that did not wait for the microphone to show.
         try await Task.sleep(for: .milliseconds(100))
         #expect(!(await log.isFinished), "the meeting does not end before its capture has stopped")
         mic.open()
@@ -145,11 +154,14 @@ import Testing
         let diarizer = GatedDiarizer()
         let (pipeline, log) = try Self.pipeline(Sources(microphone: mic, callSource: call), callAudio: .allApps,
                                                 diarizer: diarizer, root: root)
+        defer { diarizer.open() }
         try await pipeline.start()
-        for _ in 0..<1_000 where !diarizer.isWaiting { try await Task.sleep(for: .milliseconds(1)) }
-        #expect(diarizer.isWaiting)
-        let pausing = Task { await pipeline.pause() }
-        for _ in 0..<50 { await Task.yield() }
+        await waitUntil("audio to reach the live diarizer") { diarizer.isWaiting }
+        try #require(diarizer.isWaiting)
+        let pausing = await pipeline.beginPause()
+        // Time for a pause that did not wait for that audio to show.
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!(await log.events.contains(.paused)), "the pause waits for audio recorded before it")
         diarizer.open()
         await pausing.value
         await pipeline.stop()

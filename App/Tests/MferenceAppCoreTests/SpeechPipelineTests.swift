@@ -106,10 +106,10 @@ import Testing
         let segmenter = TrackSegmenter(track: .microphone, detector: detector, frameLength: 1_600,
                                        configuration: .init())
         let feeding = Task { try await segmenter.feed(FakeAudioSource.tone(seconds: 0.1)) }
-        for _ in 0..<1_000 where !detector.isWaiting { await Task.yield() }
-        #expect(detector.isWaiting)
-        let flushing = Task { await segmenter.flush() }
-        for _ in 0..<50 { await Task.yield() }
+        defer { detector.open() }
+        await waitUntil("the frame to reach the detector") { detector.isWaiting }
+        try #require(detector.isWaiting)
+        let flushing = await segmenter.beginFlush()
         detector.open()
         let started = try await feeding.value
         let ended = await flushing.value
@@ -376,6 +376,12 @@ import Testing
         let guess = PhraseLanguage.guess("Guten Morgen, wir besprechen heute den Entwurf und verteilen die Aufgaben.")
         #expect(guess.map { SpeechLanguage.supportedCodes.contains($0) } ?? true)
     }
+}
+
+private extension TrackSegmenter {
+    /// Runs on this actor up to its first suspension, so the flush is already
+    /// waiting for the frame when the test goes on.
+    func beginFlush() -> Task<[SegmenterEvent], Never> { Task.immediate { await self.flush() } }
 }
 
 /// A detector whose first frame waits until the test opens it; every frame

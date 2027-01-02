@@ -53,38 +53,30 @@ class CIScopeTests(unittest.TestCase):
                 self.assertEqual(scope(PROBE, path, PROBE_NESTED), "site")
 
     def test_site_never_masks_code_or_a_rename_out_of_code(self):
-        for path, expected in (("App/Sources/MferenceMac/main.swift", "full"),
-                               ("Scripts/tests/test_site_extra.py", "t0"),
-                               ("Sources/MferenceEngine/EngineHost.swift", "t0"),
-                               ("docs/assets/other.png", "full"),
-                               (".github/workflows/pages.yml", "full")):
+        for path in ("App/Sources/MferenceMac/main.swift", "Scripts/tests/test_site_extra.py",
+                     "Sources/MferenceEngine/EngineHost.swift", "docs/assets/other.png",
+                     ".github/workflows/pages.yml"):
             with self.subTest(path=path):
-                self.assertEqual(scope(path, "site/index.html"), expected)
-                self.assertEqual(scope("site/index.html", path), expected)
+                self.assertEqual(scope(path, "site/index.html"), "full")
+                self.assertEqual(scope("site/index.html", path), "full")
 
     def test_markdown_inside_code_trees_is_code(self):
         self.assertEqual(scope("Tests/Mference/Core/Tokenization/Fixtures/x/README.md"), "full")
         self.assertEqual(scope("Vendor/swift-jinja/README.md"), "full")
-        self.assertEqual(scope("Sources/MferenceServer/NOTES.md"), "t0")
-        self.assertEqual(scope("Sources/LlamaCpp/vendoring/VENDORING.md"), "t0")
+        self.assertEqual(scope("Sources/MferenceServer/NOTES.md"), "full")
+        self.assertEqual(scope("Sources/LlamaCpp/vendoring/VENDORING.md"), "full")
 
-    def test_engine_server_llama_and_scripts_are_t0(self):
-        self.assertEqual(
-            scope(
-                "Sources/MferenceEngine/EngineHost.swift",
-                "Tests/MferenceEngine/EngineHostTests.swift",
-                "Sources/LlamaCpp/src/llama.cpp",
-                "Tests/LlamaCpp/SmokeTests.swift",
-                "Sources/MferenceServer/Core/HTTPServer.swift",
-                "Tests/MferenceServer/Fixtures/a.json",
-                "Scripts/gguf_pair.py",
-                PROBE,
-            ),
-            "t0",
-        )
-
-    def test_runtime_and_shared_inputs_are_full(self):
+    def test_every_other_path_runs_the_whole_suite(self):
         for path in (
+            # Engine, server, llama.cpp and script changes once skipped the
+            # MferenceTestsCore suites.
+            "Sources/MferenceEngine/EngineHost.swift",
+            "Tests/MferenceEngine/EngineHostTests.swift",
+            "Sources/LlamaCpp/src/llama.cpp",
+            "Tests/LlamaCpp/SmokeTests.swift",
+            "Sources/MferenceServer/Core/HTTPServer.swift",
+            "Tests/MferenceServer/Fixtures/a.json",
+            "Scripts/gguf_pair.py",
             "Sources/Mference/Tokenization/Tokenizer.swift",
             "Sources/Mference/Runtime/Configuration/LiveMemoryBudget.swift",
             "Tests/Mference/Core/Tokenization/TokenizerTests.swift",
@@ -101,9 +93,12 @@ class CIScopeTests(unittest.TestCase):
             ".github/scripts/ci-scope.sh",
             ".gitattributes",
             "Scripts/test.sh",
+            "a-new-top-level-file",
+            # git quotes names outside ASCII.
+            '"docs/caf\\303\\251.md"',
         ):
             with self.subTest(path=path):
-                self.assertEqual(scope(PROBE, "Sources/MferenceEngine/A.swift", path), "full")
+                self.assertEqual(scope(PROBE, path), "full")
                 self.assertEqual(scope(path, PROBE), "full")
 
 

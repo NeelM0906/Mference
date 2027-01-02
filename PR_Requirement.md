@@ -127,18 +127,27 @@ and files read by tests. In mixed changes the widest scope wins.
 | every PR | source archive | `python3 Scripts/check_source_archive.py` |
 | every PR | site and update feed | `python3 -B Scripts/tests/test_site.py` |
 | code changes | release build | `swift build -c release` |
-| code changes | full serial suite | `Scripts/test.sh` (no `--filter`, even where CI runs a narrower scope) |
+| code changes | full serial suite | `Scripts/test.sh` (no `--filter`) |
 | code changes | app release build | `swift build -c release --package-path App --force-resolved-versions` (warnings are errors) |
 | code changes | app tests | `Scripts/test.sh -j 4 --package-path App --force-resolved-versions` |
 | code under `Scripts/` touched | script tests | each `python3 Scripts/tests/test_*.py` |
 | `App/Scripts/` touched | app script tests | each `python3 App/Scripts/tests/test_*.py` |
-| `.github/scripts/` touched | CI scope tests | `python3 .github/scripts/test_ci_scope.py` |
+| `.github/` touched | CI script tests | `python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'` |
 
-These gates do not load or download a model. For code changes the two
-`macos-26` jobs must pass. The engine runner also builds the release app
-and tests the installer while the other Mac runs the app tests, checks the
-fixture DMG and verifies the UI harness. Draft PRs skip CI. CI does not build
-root release products. Run Swift tests through `Scripts/test.sh` for both packages.
+These gates do not load or download a model. Every code change, in a pull
+request or on `main`, runs the whole root and app suites on two `macos-26`
+jobs. The engine runner also builds the release app and tests the installer
+while the other Mac runs the app tests, checks the fixture DMG and verifies the
+UI harness. CI does not build root release products. Run Swift tests through
+`Scripts/test.sh` for both packages. The debug builds reuse native C++ objects
+through [Xcode's compilation cache](docs/CI.md).
+
+`CI result` is the one check to require on `main`. It passes only when every
+job the scope needs has succeeded. A failed or cancelled job, an unexpected
+skip, an unknown scope and a draft all fail it. Drafts skip the other jobs, and
+marking one ready starts a new run. Pushes and pull requests into another
+branch report under a longer name, such as `CI result (push)`, because they
+compare less than the whole change with `main`.
 
 ## 8. Real-model evidence
 
@@ -217,7 +226,7 @@ Agent-written code is welcome and meets the same bar.
 - A human maintainer merges, with a merge commit, once the gates and the
   review ledger are recorded. A maintainer may merge their own PR. An AI agent
   never merges.
-- CI must be green. If GitHub cancels a runner, rerun it. A maintainer who
+- `CI result` must be green. If GitHub cancels a runner, rerun it. A maintainer who
   overrides a red or missing check records the reason in the PR.
 
 ## 13. Security

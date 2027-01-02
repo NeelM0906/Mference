@@ -13,6 +13,8 @@ import WebKit
         var html: String
         /// nil: this way is closed for good, approved or not.
         var arrives: String?
+        /// False: WebKit's rules or the window end it before the guard hears of it, so nothing is ever held or dropped.
+        var isHeard = true
         var testDescription: String { name }
     }
 
@@ -39,8 +41,8 @@ import WebKit
             """), arrives: nil),
         Route(name: "worker through a port", html: "<script>const w = new Worker('/worker.js'), c = new MessageChannel(); w.postMessage(null, [c.port2]);</script>"
             + onClick("c.port1.postMessage('city=Oslo')"), arrives: nil),
-        Route(name: "link ping", html: "<a href='#there' ping='/sent'>Go</a>", arrives: nil),
-        Route(name: "form in a new window", html: "<form method='post' action='/sent' target='_blank'><input name='city' value='Oslo'><button>Go</button></form>", arrives: nil),
+        Route(name: "link ping", html: "<a href='#there' ping='/sent'>Go</a>", arrives: nil, isHeard: false),
+        Route(name: "form in a new window", html: "<form method='post' action='/sent' target='_blank'><input name='city' value='Oslo'><button>Go</button></form>", arrives: nil, isHeard: false),
     ]
     nonisolated static let worker = "const send = body => fetch('/sent', { method: 'POST', body }); onmessage = e => { if (e.ports[0]) e.ports[0].onmessage = m => send(m.data); else send(e.data); };"
 
@@ -98,10 +100,11 @@ import WebKit
         let (page, sends) = try await page(on: site)
         sends.beginAction()
         try await press("Go", on: page)
-        _ = await eventually { !sends.waiting.isEmpty || !sends.dropped.isEmpty }
+        if route.isHeard { #expect(await eventually { !sends.waiting.isEmpty || !sends.dropped.isEmpty }) }
         sends.waiting.forEach { sends.answer($0.id, approved: false) }
         try await Task.sleep(for: .milliseconds(500))
         #expect(site.sent.isEmpty)
+        if !route.isHeard { #expect(sends.waiting.isEmpty && sends.dropped.isEmpty) }
     }
 
     // MARK: Rules

@@ -162,7 +162,7 @@ import WebKit
         let (answer, errand) = try await opened(rule: BrowserNavigationGuardTests.rule { if $0 == "localhost" { try? await Task.sleep(for: .seconds(3)) } })
         if what == "busy page" { keepBusy(errand) }
         let call = Task { what == "look-up" ? await answer.open("/next", host: "localhost") : await answer.run("browser_scroll", ["direction": "down"]) }
-        try await Task.sleep(for: .milliseconds(400))
+        #expect(await eventually { errand.steps.last?.state == .now })
         let start = ContinuousClock.now
         errand.stop()
         #expect(await call.value.content.contains("stopped the browser"))
@@ -240,7 +240,8 @@ import WebKit
 
     /// Back leads to pages Mference opened, never to one from the person's turn.
     @Test(arguments: [true, false]) func backLeadsToNoPageOfThePersons(_ isHandedBack: Bool) async throws {
-        let (answer, errand) = try await opened()
+        // "/slow" is only another page here.
+        let (answer, errand) = try await opened(delays: [:])
         if isHandedBack { errand.takeOver() } else { answer.agent.answerEnded(answer.chat) }
         try await answer.asPage("document.querySelector('h1').textContent = 'Signed in as Dana'")
         if isHandedBack {

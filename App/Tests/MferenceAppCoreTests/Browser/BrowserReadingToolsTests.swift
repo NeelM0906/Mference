@@ -317,7 +317,8 @@ import WebKit
 
     /// Where the text went on means nothing once the page shows another one.
     @Test func anotherViewIsReadFromItsBeginning() async throws {
-        let answer = try await Answer(["/views": "<body style='margin: 0'><main style='height: 100vh; overflow: clip; font: 8px/9px Helvetica'></main></body>"])
+        // It says something from the start: a page without a word is waited for as one that still fills itself in.
+        let answer = try await Answer(["/views": "<body style='margin: 0'><main style='height: 100vh; overflow: clip; font: 8px/9px Helvetica'>Views</main></body>"])
         func fill(_ word: String) -> String { "document.querySelector('main').innerHTML = Array.from({ length: 70 }, (_, i) => `<div>\(word) ${i + 1}. ${'abcd '.repeat(30)}</div>`).join('')" }
         _ = await answer.open("/views")
         try await answer.asPage(fill("First"))
